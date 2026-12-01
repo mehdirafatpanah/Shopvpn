@@ -224,13 +224,15 @@ class TicketsMixin:
         self._tutorial_cache_clear()
 
 
-    def add_tutorial_step(self, device_id: int, text: str = None, photo_file_id: str = None, video_file_id: str = None) -> int:
+    def add_tutorial_step(self, device_id: int, text: str = None, photo_file_id: str = None, video_file_id: str = None,
+                          document_file_id: str = None, document_name: str = None) -> int:
         with self._get_conn() as conn:
             row = conn.execute("SELECT COALESCE(MAX(step_order), 0) m FROM tutorial_steps WHERE device_id=?", (device_id,)).fetchone()
             next_order = (row["m"] or 0) + 1
             cur = conn.execute(
-                "INSERT INTO tutorial_steps (device_id, step_order, text, photo_file_id, video_file_id) VALUES (?, ?, ?, ?, ?)",
-                (device_id, next_order, text, photo_file_id, video_file_id),
+                "INSERT INTO tutorial_steps (device_id, step_order, text, photo_file_id, video_file_id, "
+                "document_file_id, document_name) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (device_id, next_order, text, photo_file_id, video_file_id, document_file_id, document_name),
             )
             new_id = cur.lastrowid
         self._tutorial_cache_clear()

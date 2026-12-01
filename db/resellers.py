@@ -691,11 +691,7 @@ class ResellersMixin:
             return
         if self.get_setting("reseller_inline_commission_enabled", "1") != "1":
             return
-        with self._get_conn() as conn:
-            row = conn.execute(
-                "SELECT owner_reseller_id FROM users WHERE telegram_id=?", (buyer_tg_id,)
-            ).fetchone()
-            owner_id = row["owner_reseller_id"] if row else None
+        owner_id = self._inline_commission_owner(buyer_tg_id)
         if not owner_id:
             return
         # رفع باگ: قبلاً اینجا فقط owner_reseller_id مشتری چک می‌شد، نه اینکه خودِ
@@ -731,13 +727,35 @@ class ResellersMixin:
                 "VALUES (?, ?, ?, ?)",
                 (owner_id, buyer_tg_id, paid_amount, commission),
             )
+        return owner_id
+
+    def _inline_commission_owner(self, buyer_tg_id: int):
+        """نماینده‌ی صاحب مشتری: owner_reseller_id، وگرنه معرفِ مشتری اگر نماینده‌ی کمیسیونی فعال باشد."""
+        with self._get_conn() as conn:
+            row = conn.execute(
+                "SELECT owner_reseller_id, referred_by FROM users WHERE telegram_id=?", (buyer_tg_id,)
+            ).fetchone()
+            if not row:
+                return None
+            if row["owner_reseller_id"]:
+                return row["owner_reseller_id"]
+            referrer_id = row["referred_by"]
+            if not referrer_id or referrer_id == buyer_tg_id:
+                return None
+            ref = conn.execute(
+                "SELECT inline_reseller_enabled FROM users WHERE telegram_id=?", (referrer_id,)
+            ).fetchone()
+            if ref and ref["inline_reseller_enabled"]:
+                return referrer_id
+        return None
 
 
     def get_inline_reseller_stats(self, owner_tg_id: int) -> dict:
         default_percent = int(self.get_setting("reseller_inline_commission_percent", "10") or 0)
         with self._get_conn() as conn:
             customers = conn.execute(
-                "SELECT COUNT(*) c FROM users WHERE owner_reseller_id=?", (owner_tg_id,)
+                "SELECT COUNT(*) c FROM users WHERE owner_reseller_id=? "
+                "OR (owner_reseller_id IS NULL AND referred_by=?)", (owner_tg_id, owner_tg_id)
             ).fetchone()["c"]
             row = conn.execute(
                 "SELECT COUNT(*) cnt, COALESCE(SUM(commission_amount),0) total "

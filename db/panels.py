@@ -289,7 +289,36 @@ class PanelsMixin:
             conn.execute("DELETE FROM custom_config_products WHERE panel_server_id=?", (server_id,))
             conn.execute("DELETE FROM product_extra_targets WHERE kind='panel' AND target_id=?", (server_id,))
             conn.execute("DELETE FROM panel_servers WHERE id=?", (server_id,))
+        self._purge_panel_settings(server_id)
         return dependent
+
+    def _purge_panel_settings(self, server_id: int):
+        """شناسه‌ی پنل حذف‌شده را از تنظیمات انتخاب پنل‌های PayG و تعرفه‌ها پاک می‌کند."""
+        import json
+        sid = str(int(server_id))
+        raw = str(self.get_setting("payg_panel_server_ids", "") or "").strip()
+        if raw:
+            try:
+                ids = json.loads(raw)
+                if isinstance(ids, list):
+                    kept = [x for x in ids if str(x) != sid]
+                    if kept != ids:
+                        self.set_setting("payg_panel_server_ids", json.dumps(kept))
+            except Exception:
+                pass
+        if str(self.get_setting("payg_panel_server_id", "") or "").strip() == sid:
+            self.set_setting("payg_panel_server_id", "")
+        for key in ("payg_panel_targets", "payg_panel_costs", "acct_panel_costs"):
+            raw = str(self.get_setting(key, "") or "").strip()
+            if not raw:
+                continue
+            try:
+                data = json.loads(raw)
+            except Exception:
+                continue
+            if isinstance(data, dict) and sid in data:
+                data.pop(sid)
+                self.set_setting(key, json.dumps(data, ensure_ascii=False, separators=(",", ":")))
 
 
     def set_panel_health_alert(self, server_id: int, last_alert) -> None:

@@ -224,6 +224,7 @@ class DatabaseBase:
                     referral_credit INTEGER DEFAULT 0,
                     referral_first_purchase_rewarded INTEGER DEFAULT 0,
                     referral_renewal_rewarded_count INTEGER DEFAULT 0,
+                    referral_topup_rewarded_count INTEGER DEFAULT 0,
                     referral_invite_bonus_given INTEGER DEFAULT 0,
                     referral_free_config_given INTEGER DEFAULT 0,
                     owner_reseller_id INTEGER,
@@ -581,6 +582,8 @@ class DatabaseBase:
                     amount INTEGER NOT NULL,
                     cashback_paid INTEGER DEFAULT 0,
                     cashback_amount INTEGER DEFAULT 0,
+                    referral_reward_amount INTEGER DEFAULT 0,
+                    referral_reward_to INTEGER,
                     status TEXT DEFAULT 'pending',
                     receipt_file_id TEXT,
                     receipt_type TEXT DEFAULT 'photo',
@@ -846,6 +849,8 @@ class DatabaseBase:
                     text TEXT,
                     photo_file_id TEXT,
                     video_file_id TEXT,
+                    document_file_id TEXT,
+                    document_name TEXT,
                     created_at TEXT DEFAULT CURRENT_TIMESTAMP
                 );
 
@@ -1418,6 +1423,30 @@ class DatabaseBase:
                     completed_at TEXT,
                     UNIQUE(job_id, custom_config_id)
                 );
+                CREATE TABLE IF NOT EXISTS bulk_batches (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    admin_username TEXT,
+                    product_id INTEGER,
+                    product_name TEXT,
+                    owner_id INTEGER,
+                    label TEXT,
+                    total INTEGER NOT NULL DEFAULT 0,
+                    done INTEGER NOT NULL DEFAULT 0,
+                    status TEXT NOT NULL DEFAULT 'queued',
+                    error TEXT,
+                    created_at INTEGER,
+                    finished_at INTEGER
+                );
+                CREATE TABLE IF NOT EXISTS bulk_batch_items (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    batch_id INTEGER NOT NULL,
+                    custom_config_id INTEGER,
+                    ssh_account_id INTEGER,
+                    username TEXT,
+                    link TEXT
+                );
+                CREATE INDEX IF NOT EXISTS idx_bulk_batch_items_batch ON bulk_batch_items(batch_id);
+
                 CREATE TABLE IF NOT EXISTS price_change_log (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     scope TEXT NOT NULL,
@@ -1871,7 +1900,7 @@ class DatabaseBase:
         "panel_servers", "panel_health", "panel_health_events", "report_topics", "report_topic_stats",
         "custom_config_pricing_tiers", "custom_config_products",
         "custom_config_product_pricing_tiers", "custom_configs",
-        "custom_config_history", "location_change_log", "bulk_gift_jobs", "bulk_gift_items", "price_change_log", "lottery_log", "reseller_credit_log", "wallet_transactions", "wallet_tx_label", "coin_batches", "coin_wallet_credits", "reseller_requests",
+        "custom_config_history", "location_change_log", "bulk_gift_jobs", "bulk_gift_items", "bulk_batches", "bulk_batch_items", "price_change_log", "lottery_log", "reseller_credit_log", "wallet_transactions", "wallet_tx_label", "coin_batches", "coin_wallet_credits", "reseller_requests",
         "reseller_product_credit", "reseller_inline_commission_log", "reseller_tiers",
         "reseller_tier_qty_discounts", "reseller_tier_requests",
         "payment_webhook_logs", "web_push_subscriptions", "temp_messages", "broadcast_pins", "order_surveys", "channel_posts", "channel_post_clicks",
@@ -2068,6 +2097,8 @@ class DatabaseBase:
             ("receipt_hashes", "ref_number", "TEXT"),
             ("receipt_hashes", "phash", "TEXT"),
             ("receipt_hashes", "bank_key", "TEXT"),
+            ("tutorial_steps", "document_file_id", "TEXT"),
+            ("tutorial_steps", "document_name", "TEXT"),
             ("users", "referred_by", "INTEGER"),
             ("users", "owner_reseller_id", "INTEGER"),
             ("users", "inline_reseller_enabled", "INTEGER DEFAULT 0"),
@@ -2080,6 +2111,7 @@ class DatabaseBase:
             ("users", "credit_limit", "INTEGER DEFAULT 0"),
             ("users", "referral_first_purchase_rewarded", "INTEGER DEFAULT 0"),
             ("users", "referral_renewal_rewarded_count", "INTEGER DEFAULT 0"),
+            ("users", "referral_topup_rewarded_count", "INTEGER DEFAULT 0"),
             ("users", "referral_invite_bonus_given", "INTEGER DEFAULT 0"),
             ("users", "referral_free_config_given", "INTEGER DEFAULT 0"),
             ("users", "referral_fraud_suspended", "INTEGER DEFAULT 0"),
@@ -2101,6 +2133,8 @@ class DatabaseBase:
             ("wallet_topups", "receipt_type", "TEXT DEFAULT 'photo'"),
             ("wallet_topups", "cashback_paid", "INTEGER DEFAULT 0"),
             ("wallet_topups", "cashback_amount", "INTEGER DEFAULT 0"),
+            ("wallet_topups", "referral_reward_amount", "INTEGER DEFAULT 0"),
+            ("wallet_topups", "referral_reward_to", "INTEGER"),
             ("users", "last_wheel_spin_at", "TEXT"),
             ("discount_codes", "expires_at", "TEXT"),
             ("discount_codes", "source", "TEXT"),

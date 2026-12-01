@@ -2206,7 +2206,28 @@ class OrdersMixin:
                     "UPDATE users SET referral_credit=MAX(referral_credit + ?, MIN(referral_credit,0)) WHERE telegram_id=?",
                     (int(topup["amount"]) + cashback, topup["user_id"]),
                 )
+        try:
+            info = self.reward_referrer_on_topup(topup["user_id"], int(topup["amount"] or 0))
+        except Exception:
+            info = None
+        if info:
+            with self._get_conn() as conn:
+                conn.execute(
+                    "UPDATE wallet_topups SET referral_reward_amount=?, referral_reward_to=? WHERE id=?",
+                    (int(info[0]), int(info[1]), topup_id),
+                )
         return True
+
+
+    def get_topup_referral_reward(self, topup_id: int):
+        """(مبلغ، معرف) پورسانت شارژ یا None."""
+        with self._get_conn() as conn:
+            row = conn.execute(
+                "SELECT referral_reward_amount, referral_reward_to FROM wallet_topups WHERE id=?", (topup_id,),
+            ).fetchone()
+        if row and row["referral_reward_to"] and int(row["referral_reward_amount"] or 0) > 0:
+            return int(row["referral_reward_amount"]), int(row["referral_reward_to"])
+        return None
 
 
     def get_topup_cashback(self, topup_id: int) -> int:
@@ -2805,13 +2826,27 @@ class OrdersMixin:
             )
 
 
+    def _create_unique_discount_code(self, prefix: str, user_tg_id: int, **kwargs) -> str:
+        """کد تخفیف با پسوند تصادفی می‌سازد و در صورت برخورد با کد تکراری دوباره تلاش می‌کند."""
+        last_exc = None
+        for attempt in range(8):
+            width = 4 if attempt < 2 else 6
+            code = f"{prefix}{user_tg_id}{secrets.randbelow(9 * 10 ** (width - 1)) + 10 ** (width - 1)}"
+            if self.get_discount_code(code):
+                continue
+            try:
+                self.create_discount_code(code, **kwargs)
+                return code
+            except sqlite3.IntegrityError as exc:
+                last_exc = exc
+        raise last_exc or RuntimeError("ساخت کد تخفیف یکتا ناموفق بود.")
+
     def generate_wheel_prize_code(self, user_tg_id: int, percent: int) -> tuple:
         """یک کد تخفیف یکبارمصرف با تاریخ انقضا برای برنده‌ی گردونه می‌سازد و برمی‌گرداند (code, expires_at)."""
         settings = self.get_wheel_settings()
         expires_at = (datetime.utcnow() + timedelta(hours=settings["expiry_hours"])).isoformat()
-        code = f"LUCKY{user_tg_id}{secrets.randbelow(9000) + 1000}"
-        self.create_discount_code(
-            code, percent=percent, max_uses=1, expires_at=expires_at, source="wheel"
+        code = self._create_unique_discount_code(
+            "LUCKY", user_tg_id, percent=percent, max_uses=1, expires_at=expires_at, source="wheel"
         )
         return code, expires_at
 
@@ -2850,9 +2885,9 @@ class OrdersMixin:
         خروجی: (code, expires_at, percent, expiry_hours)"""
         settings = self.get_renewal_settings()
         expires_at = (datetime.utcnow() + timedelta(hours=settings["discount_expiry_hours"])).isoformat()
-        code = f"RENEW{user_tg_id}{secrets.randbelow(9000) + 1000}"
-        self.create_discount_code(
-            code, percent=settings["discount_percent"], max_uses=1, expires_at=expires_at, source="renewal_reminder"
+        code = self._create_unique_discount_code(
+            "RENEW", user_tg_id, percent=settings["discount_percent"], max_uses=1,
+            expires_at=expires_at, source="renewal_reminder",
         )
         return code, expires_at, settings["discount_percent"], settings["discount_expiry_hours"]
 
@@ -2866,9 +2901,9 @@ class OrdersMixin:
         خروجی: (code, expires_at, percent, expiry_hours)"""
         settings = self.get_volume_reminder_settings()
         expires_at = (datetime.utcnow() + timedelta(hours=settings["discount_expiry_hours"])).isoformat()
-        code = f"VOLUME{user_tg_id}{secrets.randbelow(9000) + 1000}"
-        self.create_discount_code(
-            code, percent=settings["discount_percent"], max_uses=1, expires_at=expires_at, source="volume_reminder"
+        code = self._create_unique_discount_code(
+            "VOLUME", user_tg_id, percent=settings["discount_percent"], max_uses=1,
+            expires_at=expires_at, source="volume_reminder",
         )
         return code, expires_at, settings["discount_percent"], settings["discount_expiry_hours"]
 
@@ -3006,9 +3041,8 @@ class OrdersMixin:
         percent = settings["discount_percent"] if percent is None else int(percent)
         expiry_hours = settings["discount_expiry_hours"] if expiry_hours is None else int(expiry_hours)
         expires_at = (datetime.utcnow() + timedelta(hours=expiry_hours)).isoformat()
-        code = f"BACK{user_tg_id}{secrets.randbelow(9000) + 1000}"
-        self.create_discount_code(
-            code, percent=percent, max_uses=1, expires_at=expires_at,
+        code = self._create_unique_discount_code(
+            "BACK", user_tg_id, percent=percent, max_uses=1, expires_at=expires_at,
             source="churn_offer", per_user_limit=1,
         )
         return code, expires_at, percent, expiry_hours

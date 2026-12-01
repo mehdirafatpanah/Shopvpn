@@ -1125,7 +1125,14 @@ class SystemMixin:
         # کارمزد نماینده‌ی لینک‌محور (بند ۳.۱ اسپک) کاملاً مستقل از سیستم referred_by
         # است و روی هر خرید (نه فقط اولین) اعمال می‌شود؛ همین‌جا صدا زده می‌شود چون
         # این تابع از قبل در تمام نقاط تکمیل سفارش پروژه صدا زده می‌شود.
-        self._apply_inline_reseller_commission(referred_user_tg_id, paid_amount)
+        paid_owner = self._apply_inline_reseller_commission(referred_user_tg_id, paid_amount)
+        if paid_owner:
+            with self._get_conn() as conn:
+                ref_row = conn.execute(
+                    "SELECT referred_by FROM users WHERE telegram_id=?", (referred_user_tg_id,)
+                ).fetchone()
+            if ref_row and ref_row["referred_by"] == paid_owner:
+                return None
 
         # رفع باگ: بات اصلی (main.py)، بک‌اند مینی‌اپ/وب‌هوک‌ها (miniapp/server.py) و
         # پنل ادمین (admin_panel/server.py) سه پروسه‌ی کاملاً جدا هستند که هرکدام
@@ -1264,6 +1271,47 @@ class SystemMixin:
         reward = (paid_amount * percent) // 100
         if reward > 0:
             self.add_wallet_credit(referrer_id, reward, "referral_renewal_reward", "پورسانت تمدید سرویس زیرمجموعه")
+            return reward, referrer_id
+        return None
+
+
+    def reward_referrer_on_topup(self, referred_user_tg_id: int, topup_amount: int):
+        """پورسانت درصدی روی هر شارژ کیف پول زیرمجموعه (referral_topup_percent، ۰ = غیرفعال)."""
+        topup_amount = int(topup_amount or 0)
+        if topup_amount <= 0:
+            return None
+        if self.get_setting("referral_button_enabled", "1") != "1":
+            return None
+        if self.get_setting("referral_enabled", "1") != "1":
+            return None
+        percent = max(0, min(int(self.get_setting("referral_topup_percent", "0") or 0), 100))
+        if percent <= 0:
+            return None
+        min_amount = int(self.get_setting("referral_topup_min_amount", "0") or 0)
+        if min_amount > 0 and topup_amount < min_amount:
+            return None
+
+        with self._get_conn() as conn:
+            row = conn.execute(
+                "SELECT referred_by FROM users WHERE telegram_id=?", (referred_user_tg_id,),
+            ).fetchone()
+            if not row or not row["referred_by"]:
+                return None
+            referrer_id = row["referred_by"]
+            if self._is_referral_fraud_suspended(conn, referrer_id):
+                return None
+            max_count = int(self.get_setting("referral_topup_max_count", "0") or 0)
+            cur = conn.execute(
+                "UPDATE users SET referral_topup_rewarded_count = COALESCE(referral_topup_rewarded_count,0) + 1 "
+                "WHERE telegram_id=? AND (? = 0 OR COALESCE(referral_topup_rewarded_count,0) < ?)",
+                (referred_user_tg_id, max_count, max_count),
+            )
+            if cur.rowcount == 0:
+                return None
+
+        reward = (topup_amount * percent) // 100
+        if reward > 0:
+            self.add_wallet_credit(referrer_id, reward, "referral_topup_reward", "پورسانت شارژ کیف پول زیرمجموعه")
             return reward, referrer_id
         return None
 
