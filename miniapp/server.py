@@ -1216,11 +1216,15 @@ def api_custom_config_renewal_full_plans(custom_config_id: int, auth=Depends(get
     for p in products:
         users = _ul_renewal_users(db, p, cc)
         price = _ul_price_for_users(p, users) if users else p["price"]
-        final_price = round(price * (100 - discount_percent) / 100) if discount_percent else price
+        tier_info = db.get_tier_price_info(tg_id, price, 1)
+        tier_price = tier_info["total_after"]
+        final_price = round(tier_price * (100 - discount_percent) / 100) if discount_percent else tier_price
+        has_discount = bool(discount_percent) or tier_info["amount"] > 0
         result.append({
             "id": p["id"], "name": p["name"], "price": final_price, "users": users or None,
-            "original_price": price if discount_percent else None,
+            "original_price": price if has_discount else None,
             "discount_percent": discount_percent or None,
+            "tier_discount_percent": tier_info["percent"] or None,
             "volume_gb": p["auto_provision_volume_gb"], "duration_days": p["duration_days"],
             "renew_reset": not renewal_rules.product_rules(p)["renew_carry_volume"]
                            and not renewal_rules.product_rules(p)["renew_carry_time"],
@@ -1256,6 +1260,9 @@ async def api_custom_config_renew_full(custom_config_id: int, body: RenewFullBod
     add_days = product["duration_days"]
     users = _ul_renewal_users(db, product, cc)
     price = _ul_price_for_users(product, users) if users else product["price"]
+    tier_info = db.get_tier_price_info(tg_id, price, 1)
+    tier_amount = tier_info["amount"]
+    price = tier_info["total_after"]
     discount_percent = _early_renewal_discount_percent(db, cc)
     if discount_percent:
         price = round(price * (100 - discount_percent) / 100)
@@ -1270,6 +1277,7 @@ async def api_custom_config_renew_full(custom_config_id: int, body: RenewFullBod
     order_id = db.create_renewal_order(
         tg_id, "custom", cc["id"], "full", add_volume, add_days, price, wallet_used,
         user_limit=users or None, carry_volume=carry_volume, carry_time=carry_time,
+        tier_discount_amount=tier_amount,
     )
     order = db.get_order(order_id)
 
