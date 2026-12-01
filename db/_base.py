@@ -1803,6 +1803,7 @@ class DatabaseBase:
             self._seed_default_test_config_plan(conn)
             self._seed_wheel_prizes(conn)
             self._seed_default_reseller_tiers(conn)
+            self._backfill_renewal_tier_discount_v1(conn)
 
             # رفع باگ: این فایل دیتابیس ممکن است از یک بات نمایندگیِ حذف‌شده‌ی قبلی
             # باقی مانده باشد (مثلاً ادمین موقع حذف نماینده گزینه‌ی «پاک نشود» را
