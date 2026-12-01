@@ -1268,6 +1268,7 @@ def create_user_router(db, is_main_bot: bool = True, bot_manager=None) -> Router
                     already_referred = bool(already_referred and already_referred["referred_by"])
                     if not already_referred:
                         (await asyncio.to_thread(db.set_referred_by, message.from_user.id, referrer_id))
+                        (await asyncio.to_thread(db.set_owner_reseller_id, message.from_user.id, referrer_id))
                         try:
                             reward_info = (await asyncio.to_thread(
                                 db.apply_referral_invite_rewards, message.from_user.id, referrer_id
@@ -7214,8 +7215,11 @@ def create_user_router(db, is_main_bot: bool = True, bot_manager=None) -> Router
     @router.message(F.text.func(lambda t: t in (db.get_setting("btn_referral"), tr(db.get_setting("btn_referral")))))
     async def referral_menu(message: Message, bot: Bot):
         settings = (await asyncio.to_thread(db.get_all_settings))
+        inline_stats = None
+        if await asyncio.to_thread(db.is_inline_reseller, message.from_user.id):
+            inline_stats = await asyncio.to_thread(db.get_inline_reseller_stats, message.from_user.id)
         _disabled_text = db.get_text('handlers_user.auto_623932c0', 'در حال حاضر سیستم زیرمجموعه\u200cگیری غیرفعال است.')
-        if settings.get("referral_button_enabled", "1") != "1":
+        if settings.get("referral_button_enabled", "1") != "1" and not inline_stats:
             if await asyncio.to_thread(db.is_admin, message.from_user.id):
                 _disabled_text += "\n\n🔧 (فقط برای ادمین) کلید اصلی «نمایش دکمه‌ی زیرمجموعه‌گیری برای کاربران» خاموش است. مسیر: تنظیمات ← زیرمجموعه‌گیری پیشرفته."
             await message.answer(_disabled_text)
@@ -7224,7 +7228,7 @@ def create_user_router(db, is_main_bot: bool = True, bot_manager=None) -> Router
         freeconfig_on = settings.get("referral_free_config_enabled", "0") == "1"
         invitebonus_on = settings.get("referral_invite_bonus_enabled", "0") == "1"
 
-        if not (commission_on or freeconfig_on or invitebonus_on):
+        if not (commission_on or freeconfig_on or invitebonus_on) and not inline_stats:
             if await asyncio.to_thread(db.is_admin, message.from_user.id):
                 _disabled_text += "\n\n🔧 (فقط برای ادمین) هیچ‌کدام از سه مدل پاداش (پورسانت خرید / کانفیگ رایگان / شارژ به‌ازای دعوت) روشن نیست."
             await message.answer(_disabled_text)
@@ -7235,7 +7239,12 @@ def create_user_router(db, is_main_bot: bool = True, bot_manager=None) -> Router
         stats = (await asyncio.to_thread(db.get_referral_stats, message.from_user.id))
 
         lines = ["🤝 سیستم زیرمجموعه‌گیری", "", f"لینک اختصاصی دعوت شما:\n{link}", ""]
-        if commission_on:
+        if inline_stats:
+            lines.append(
+                f"💳 روی هر خرید (نه فقط اولین خرید) کاربرانی که با این لینک وارد بات شوند، "
+                f"{inline_stats['percent']}٪ کارمزد به کیف پول شما اضافه می‌شود."
+            )
+        elif commission_on:
             percent = settings.get("referral_percent", "10")
             max_count = int(settings.get("referral_commission_max_count", "0") or 0)
             cap_text = f" (فقط برای {max_count} نفر اول از زیرمجموعه‌هایی که خرید می‌کنند)" if max_count > 0 else ""

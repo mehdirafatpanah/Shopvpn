@@ -34,6 +34,7 @@ logger = logging.getLogger(__name__)
 
 import dedicated_sub
 import delivery_extras
+import delivery_styles
 from aiogram import Bot
 from aiogram.types import BufferedInputFile
 
@@ -678,7 +679,50 @@ async def prepare_delivery(link: str, product_name: str, idx: int, total: int,
                     return split_custom_delivery_text(custom)
             except (KeyError, ValueError, IndexError):
                 logger.warning("قالب تحویل %s نامعتبر است؛ از قالب پیش‌فرض استفاده شد.", provider_key)
+    if db is not None:
+        try:
+            style = await asyncio.to_thread(db.get_setting, delivery_styles.STYLE_SETTING_KEY, delivery_styles.STYLE_DEFAULT)
+            if delivery_styles.normalize_style(style) != delivery_styles.STYLE_DEFAULT:
+                username, user_limit = await asyncio.to_thread(_service_identity, db, link, svc)
+                rendered = delivery_styles.render_style(
+                    style, svc, idx, total, sub_link_on, individual_on, alternates, L, header_text,
+                    product_name=product_name, username=username, user_limit=user_limit)
+                if rendered:
+                    return rendered
+        except Exception:
+            logger.warning("ساخت پیام تحویل با سبک انتخابی ناموفق بود؛ سبک کلاسیک استفاده شد.", exc_info=True)
     return build_delivery_message(svc, idx, total, sub_link_on, individual_on, alternates, L, header_text)
+
+
+def sample_delivery_text(style: str) -> str:
+    """پیش‌نمایش پیام تحویل با داده‌ی نمونه برای سبک انتخابی (برای منوی ادمین)."""
+    svc = {
+        "is_sub": True, "sub_url": "https://sub.example.com/sub/AbCdEf123456", "configs": [],
+        "protocol": "vless", "name": "Sample_25347", "volume": "10 گیگ", "duration": "30 روز",
+        "total_bytes": 10 * 1024 ** 3, "used_bytes": int(0.81 * 1024 ** 3),
+        "expire_ts": int(time.time()) + 30 * 86400,
+    }
+    rendered = delivery_styles.render_style(
+        style, svc, 1, 1, True, False, [], None, None,
+        product_name="10 گیگ | 30 روز", username="user_25347", user_limit=0)
+    if rendered is None:
+        rendered = build_delivery_message(svc, 1, 1, True, False)
+    return "\n\n".join([rendered[0], *rendered[1]])
+
+
+def _service_identity(db, link: str, svc: dict) -> tuple:
+    """(نام کاربری، سقف اتصال هم‌زمان) سرویس از روی لینک ساب؛ مقدار ناموجود = ("", None)."""
+    if not svc.get("is_sub"):
+        return "", None
+    try:
+        cc = db.ds_find_config_by_sub_url(dedicated_sub.upstream_for_link(db, link))
+    except Exception:
+        return "", None
+    if cc is None:
+        return "", None
+    keys = cc.keys()
+    limit = int(cc["user_limit"] or 0) if "user_limit" in keys else None
+    return str(cc["username"] or ""), limit
 
 
 async def _send_html(bot: Bot, chat_id: int, text: str) -> None:

@@ -34,7 +34,7 @@ async def send_device_steps(bot, chat_id: int, db, device_id: int) -> bool:
         body = s["text"] or ""
         lead = header if index == 0 else ""
         try:
-            if s["video_file_id"] or s["photo_file_id"]:
+            if s["video_file_id"] or s["photo_file_id"] or s["document_file_id"]:
                 caption = f"{lead}\n\n{body}".strip() if lead else body
                 if lead and len(caption) > _CAPTION_LIMIT:
                     await bot.send_message(chat_id, lead)
@@ -43,6 +43,8 @@ async def send_device_steps(bot, chat_id: int, db, device_id: int) -> bool:
                 caption = caption or None
                 if s["video_file_id"]:
                     await bot.send_video(chat_id, s["video_file_id"], caption=caption)
+                elif s["document_file_id"]:
+                    await bot.send_document(chat_id, s["document_file_id"], caption=caption)
                 else:
                     await bot.send_photo(chat_id, s["photo_file_id"], caption=caption)
             elif body or lead:

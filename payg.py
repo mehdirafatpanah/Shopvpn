@@ -252,7 +252,7 @@ def get_payg_panel_ids(db):
         legacy = str(db.get_setting("payg_panel_server_id", "") or "").strip()
         if legacy.isdigit() and int(legacy) > 0:
             ids = [int(legacy)]
-    ids = list(dict.fromkeys(x for x in ids if x > 0))
+    ids = list(dict.fromkeys(x for x in ids if x > 0 and db.get_panel_server(x)))
     try:
         import dedicated_sub
         return dedicated_sub.sort_panel_ids(db, ids)

@@ -25,6 +25,8 @@ miniapp/server.py) از همین فایل می‌خوانند/می‌نویسن�
 
 from typing import Any, Dict, List, Optional
 
+import delivery_styles
+
 SECRET_MASK = "••••••••"
 
 
@@ -213,6 +215,9 @@ EXTRA_SETTINGS_GROUPS: List[Dict[str, Any]] = [
             _b("deliver_sub_link_enabled", "ارسال لینک اشتراک (Subscription)", "1"),
             _b("deliver_individual_configs_enabled", "ارسال کانفیگ‌های تکی", "1"),
             _b("deliver_vpn_files_enabled", "ارسال فایل WireGuard/OpenVPN هنگام تحویل (نودها و پنل‌هایی مثل W-UI)", "1"),
+            _sel("delivery_style", "سبک پیام تحویل کانفیگ",
+                 [list(o) for o in delivery_styles.STYLE_OPTIONS], delivery_styles.STYLE_DEFAULT,
+                 "فقط وقتی «قالب پیام تحویل بر اساس نوع پنل» برای آن پنل سفارشی نشده باشد اعمال می‌شود."),
             _ta("test_post_delivery_text", "متن سفارشی بعد از تحویل کانفیگ تست (خالی = همان متن عمومی)", ""),
             _t("custom_config_prefix", "پیشوند نام کانفیگ‌های سفارشی", ""),
         ],
@@ -274,6 +279,9 @@ EXTRA_SETTINGS_GROUPS: List[Dict[str, Any]] = [
             _b("referral_min_purchase_strict", "سخت‌گیرانه (زیر حداقل مبلغ، هیچ پورسانتی ندهد)", "0"),
             _n("referral_renewal_percent", "درصد پورسانت تمدید", "0", min=0, max=100),
             _n("referral_renewal_max_count", "سقف دفعات پورسانت تمدید (۰ = نامحدود)", "0", min=0),
+            _n("referral_topup_percent", "درصد پورسانت شارژ کیف پول زیرمجموعه (۰ = غیرفعال)", "0", min=0, max=100),
+            _n("referral_topup_max_count", "سقف دفعات پورسانت شارژ برای هر زیرمجموعه (۰ = نامحدود)", "0", min=0),
+            _n("referral_topup_min_amount", "حداقل مبلغ شارژ برای پورسانت (تومان، ۰ = بدون حداقل)", "0", min=0),
         ],
     },
     {

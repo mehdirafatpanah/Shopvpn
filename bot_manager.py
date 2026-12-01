@@ -297,6 +297,15 @@ _error_report_seen: dict = {}
 ERROR_REPORT_DEDUP_SECONDS = 600
 
 
+_STALE_CALLBACK_MARKERS = ("query is too old", "query id is invalid")
+
+
+def _is_stale_callback_error(exc) -> bool:
+    """پاسخ دیرهنگام به callback_query (دکمه‌ی قدیمی/بات کند)؛ خطای بی‌خطر تلگرام که نباید گزارش شود."""
+    text = str(exc).lower()
+    return type(exc).__name__ == "TelegramBadRequest" and any(m in text for m in _STALE_CALLBACK_MARKERS)
+
+
 async def _report_error_to_group(bot, db, event: ErrorEvent) -> None:
     """خطای پردازش‌نشده را (با حذف تکراری در ۱۰ دقیقه) در تاپیک «خطا» گزارش می‌دهد.
     متن پیام/دکمه‌ی کاربر عمداً گزارش نمی‌شود؛ فقط نوع آپدیت و آیدی کاربر."""
@@ -496,6 +505,9 @@ class BotManager:
         dp.widget_hub = widgets.WidgetHub(db)
         dp.include_router(widgets.create_router(db))
         async def _error_with_report(event: ErrorEvent, _bot=bot, _db=db) -> bool:
+            if _is_stale_callback_error(event.exception):
+                logger.debug("callback_query منقضی‌شده نادیده گرفته شد.")
+                return True
             await _report_error_to_group(_bot, _db, event)
             return await _global_error_handler(event)
 

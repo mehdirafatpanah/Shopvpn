@@ -451,6 +451,15 @@ class AdminReferralRenewalPercent(StatesGroup):
 class AdminReferralRenewalMax(StatesGroup):
     waiting_value = State()
 
+class AdminReferralTopupPercent(StatesGroup):
+    waiting_value = State()
+
+class AdminReferralTopupMax(StatesGroup):
+    waiting_value = State()
+
+class AdminReferralTopupMin(StatesGroup):
+    waiting_value = State()
+
 class AdminReferralMinPurchase(StatesGroup):
     waiting_value = State()
 

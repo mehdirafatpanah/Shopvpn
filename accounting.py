@@ -280,6 +280,8 @@ def suggest_service_addon(db, custom_config: dict, amount: float, addon_kind: st
     """محاسبه قیمت افزونه برای سرویس خریداری‌شده؛ چندپنلی/چندنودی با میانگین نرخ مقصدها."""
     if addon_kind not in ("gb", "user"):
         raise ValueError("نوع افزونه نامعتبر است.")
+    if not isinstance(custom_config, dict):
+        custom_config = dict(custom_config)
     cfg = get_config(db)
     rates = []
     panel_ids = []
@@ -290,6 +292,7 @@ def suggest_service_addon(db, custom_config: dict, amount: float, addon_kind: st
         links = db.panel_links_for_config(int(custom_config.get("id")), active_only=True)
     except Exception as exc:
         raise ValueError("خواندن پنل‌های متصل به سرویس برای محاسبه حسابداری ناموفق بود.") from exc
+    links = [dict(link) if not isinstance(link, dict) else link for link in (links or [])]
     for link in links or []:
         pid = link.get("panel_server_id") if isinstance(link, dict) else None
         if pid:
@@ -300,6 +303,7 @@ def suggest_service_addon(db, custom_config: dict, amount: float, addon_kind: st
         if isinstance(link, dict) and link.get("panel_server_id"):
             link_targets[int(link["panel_server_id"])] = link.get("target_config")
     panel_cost_map = panel_costs(db)
+    panel_rate_pairs = []
     for pid in panel_ids:
         server = db.get_panel_server(pid)
         if not server:
@@ -335,7 +339,9 @@ def suggest_service_addon(db, custom_config: dict, amount: float, addon_kind: st
         else:
             selected_rates = [v for k, v in panel_entries.items() if k != "*" and isinstance(v, dict)] or [_zero()]
         # تعرفه مقصدهای متعدد یک پنل با هم جمع می‌شود؛ سپس بین پنل‌های مختلف میانگین گرفته می‌شود.
-        rates.append({field: sum(int(r.get(field, 0) or 0) for r in selected_rates) for field in RATE_FIELDS})
+        panel_rate = {field: sum(int(r.get(field, 0) or 0) for r in selected_rates) for field in RATE_FIELDS}
+        rates.append(panel_rate)
+        panel_rate_pairs.append((pid, panel_rate))
     # سرویس ترکیبی VPN+SSH: نودهای متصل به استخر سهمیه نیز در میانگین قیمت لحاظ می‌شوند.
     node_ids = []
     try:
@@ -358,6 +364,9 @@ def suggest_service_addon(db, custom_config: dict, amount: float, addon_kind: st
         raise ValueError("خواندن نودهای استخر سهمیه برای محاسبه حسابداری ناموفق بود.") from exc
     # تک‌پنلی: نرخ همان پنل/مجموع گروه‌های انتخاب‌شده؛ چندپنلی یا ترکیبی با نود: میانگین پنل‌ها و نودها.
     field = "gb_rate" if addon_kind == "gb" else "user_rate"
+    unpriced = [pid for pid, rate in panel_rate_pairs if int(rate.get(field, 0) or 0) <= 0]
+    if unpriced:
+        raise ValueError("تعرفه‌ای برای پنل شماره " + "، ".join(str(p) for p in unpriced) + " تعریف نشده است.")
     if not rates or any(int(r.get(field, 0) or 0) <= 0 for r in rates):
         raise ValueError("تعرفه حسابداری برای همه پنل‌ها، نودها و مقصدهای این سرویس ثبت نشده است.")
     cost = int(rates[0].get(field, 0) or 0) if len(rates) == 1 else _pick([r.get(field, 0) for r in rates], "average")

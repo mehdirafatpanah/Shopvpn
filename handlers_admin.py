@@ -170,6 +170,9 @@ from states import (
     AdminReferralCommissionMax,
     AdminReferralRenewalPercent,
     AdminReferralRenewalMax,
+    AdminReferralTopupPercent,
+    AdminReferralTopupMax,
+    AdminReferralTopupMin,
     AdminReferralMinPurchase,
     AdminReferralFreeConfigThreshold,
     AdminReferralInviteBonusAmount,
@@ -5498,6 +5501,17 @@ def create_admin_router(db, is_main_bot: bool = True, bot_manager=None) -> Route
             pass
 
         try:
+            ref_reward = await asyncio.to_thread(db.get_topup_referral_reward, topup_id)
+            if ref_reward:
+                await send_telegram(
+                    bot, db, ref_reward[1],
+                    f"🤝 یکی از زیرمجموعه‌های شما کیف پولش را شارژ کرد.\n"
+                    f"💰 {ref_reward[0]:,} تومان پورسانت به کیف پول شما اضافه شد.",
+                )
+        except Exception:
+            pass
+
+        try:
             await call.message.edit_caption(caption=(call.message.caption or "") + "\n\n✅ تایید و شارژ شد.", reply_markup=kb.user_quick_actions_kb(topup["user_id"]))
         except Exception:
             try:
@@ -6397,6 +6411,74 @@ def create_admin_router(db, is_main_bot: bool = True, bot_manager=None) -> Route
         await state.clear()
         label = "نامحدود" if text == "0" else f"{text} تمدید"
         await message.answer(tr(f"✅ سقف تعداد تمدیدهای پورسانت‌دار روی «{label}» تنظیم شد."), reply_markup=kb.referral_settings_kb(db))
+
+    @router.callback_query(F.data == "adm_referral_topup_percent_edit")
+    async def cb_admin_referral_topup_percent_edit(call: CallbackQuery, state: FSMContext):
+        if not senior_admin_only(call.from_user.id):
+            return await deny_mid(call)
+        await state.set_state(AdminReferralTopupPercent.waiting_value)
+        await safe_edit(
+            call,
+            "درصد پورسانت شارژ کیف پول زیرمجموعه را وارد کنید (عددی بین 0 تا 100؛ 0 = غیرفعال):",
+            reply_markup=kb.admin_back_kb("adm_referral_settings"),
+        )
+        await call.answer()
+
+    @router.message(AdminReferralTopupPercent.waiting_value)
+    async def process_referral_topup_percent(message: Message, state: FSMContext):
+        text = message.text.strip()
+        if not text.isdigit() or not (0 <= int(text) <= 100):
+            await message.answer(tr("لطفاً یک عدد بین 0 تا 100 ارسال کنید."))
+            return
+        (await asyncio.to_thread(db.set_setting, "referral_topup_percent", text))
+        await state.clear()
+        await message.answer(tr(f"✅ درصد پورسانت شارژ کیف پول روی {text}٪ تنظیم شد."), reply_markup=kb.referral_settings_kb(db))
+
+    @router.callback_query(F.data == "adm_referral_topup_max_edit")
+    async def cb_admin_referral_topup_max_edit(call: CallbackQuery, state: FSMContext):
+        if not senior_admin_only(call.from_user.id):
+            return await deny_mid(call)
+        await state.set_state(AdminReferralTopupMax.waiting_value)
+        await safe_edit(
+            call,
+            "حداکثر تعداد شارژهایی که به‌ازای هر زیرمجموعه پورسانت تعلق می‌گیرد را وارد کنید (برای نامحدود، عدد 0 را ارسال کنید):",
+            reply_markup=kb.admin_back_kb("adm_referral_settings"),
+        )
+        await call.answer()
+
+    @router.message(AdminReferralTopupMax.waiting_value)
+    async def process_referral_topup_max(message: Message, state: FSMContext):
+        text = message.text.strip()
+        if not text.isdigit():
+            await message.answer(tr("لطفاً یک عدد صحیح (0 یا بیشتر) ارسال کنید."))
+            return
+        (await asyncio.to_thread(db.set_setting, "referral_topup_max_count", text))
+        await state.clear()
+        label = "نامحدود" if text == "0" else f"{text} شارژ"
+        await message.answer(tr(f"✅ سقف تعداد شارژهای پورسانت‌دار روی «{label}» تنظیم شد."), reply_markup=kb.referral_settings_kb(db))
+
+    @router.callback_query(F.data == "adm_referral_topup_min_edit")
+    async def cb_admin_referral_topup_min_edit(call: CallbackQuery, state: FSMContext):
+        if not senior_admin_only(call.from_user.id):
+            return await deny_mid(call)
+        await state.set_state(AdminReferralTopupMin.waiting_value)
+        await safe_edit(
+            call,
+            "حداقل مبلغ هر شارژ برای محاسبه‌ی پورسانت را به تومان وارد کنید (برای بدون حداقل، عدد 0 را ارسال کنید):",
+            reply_markup=kb.admin_back_kb("adm_referral_settings"),
+        )
+        await call.answer()
+
+    @router.message(AdminReferralTopupMin.waiting_value)
+    async def process_referral_topup_min(message: Message, state: FSMContext):
+        text = message.text.strip()
+        if not text.isdigit():
+            await message.answer(tr("لطفاً یک عدد صحیح (0 یا بیشتر) ارسال کنید."))
+            return
+        (await asyncio.to_thread(db.set_setting, "referral_topup_min_amount", text))
+        await state.clear()
+        label = "بدون حداقل" if text == "0" else f"{int(text):,} تومان"
+        await message.answer(tr(f"✅ حداقل مبلغ شارژ برای پورسانت روی «{label}» تنظیم شد."), reply_markup=kb.referral_settings_kb(db))
 
     @router.callback_query(F.data == "adm_referral_min_purchase_edit")
     async def cb_admin_referral_min_purchase_edit(call: CallbackQuery, state: FSMContext):
@@ -7358,6 +7440,36 @@ def create_admin_router(db, is_main_bot: bool = True, bot_manager=None) -> Route
         (await asyncio.to_thread(db.log_admin_action, call.from_user.id, "deliver_individual_toggle", f"وضعیت جدید: {new_value}"))
         await safe_edit(call, db.get_text('handlers_admin.auto_8ec9e02c', '📤 تنظیمات ارسال کانفیگ:'), reply_markup=kb.delivery_settings_kb(db))
         await call.answer(db.get_text('handlers_admin.auto_d5ebb39c', 'وضعیت تغییر کرد.'))
+
+    @router.callback_query(F.data == "adm_deliver_style_menu")
+    async def cb_admin_deliver_style_menu(call: CallbackQuery):
+        if not senior_admin_only(call.from_user.id):
+            return await deny_mid(call)
+        await safe_edit(
+            call,
+            tr("🎨 سبک پیام تحویل کانفیگ\n\n"
+               "با انتخاب هر سبک، یک پیش‌نمایش با داده‌ی نمونه برایت ارسال می‌شود. "
+               "اگر برای نوع پنلی «قالب پیام تحویل» سفارشی ذخیره کرده باشی، همان قالب سفارشی اولویت دارد."),
+            reply_markup=kb.delivery_style_menu_kb(db),
+        )
+        await call.answer()
+
+    @router.callback_query(F.data.startswith("adm_deliver_style:"))
+    async def cb_admin_deliver_style_set(call: CallbackQuery):
+        if not senior_admin_only(call.from_user.id):
+            return await deny_mid(call)
+        import delivery_styles
+        import config_delivery
+        style = delivery_styles.normalize_style(call.data.split(":", 1)[1])
+        await asyncio.to_thread(db.set_setting, delivery_styles.STYLE_SETTING_KEY, style)
+        await asyncio.to_thread(db.log_admin_action, call.from_user.id, "deliver_style_set", f"سبک جدید: {style}")
+        await safe_edit(call, tr("🎨 سبک پیام تحویل کانفیگ:"), reply_markup=kb.delivery_style_menu_kb(db))
+        sample = config_delivery.sample_delivery_text(style)
+        try:
+            await call.message.answer(tr("👁 پیش‌نمایش:") + "\n\n" + sample, parse_mode="HTML")
+        except Exception:
+            await call.message.answer(config_delivery.strip_html(sample))
+        await call.answer(tr("سبک تحویل ذخیره شد."))
 
     @router.callback_query(F.data == "adm_edit_post_delivery_text")
     async def cb_admin_edit_post_delivery_text(call: CallbackQuery, state: FSMContext):
@@ -10948,10 +11060,11 @@ def create_admin_router(db, is_main_bot: bool = True, bot_manager=None) -> Route
             interface_label = " و ".join(interface_bits) if interface_bits else "بدون رابط (فقط اعتبار/موجودی)"
             note = ""
             if req["bot_choice"] == "inline_link":
-                (await asyncio.to_thread(db.enable_inline_reseller, owner_id))
+                req_percent = req["commission_percent"] if "commission_percent" in req.keys() else None
+                (await asyncio.to_thread(db.enable_inline_reseller, owner_id, int(req_percent) if req_percent else None))
                 me = await bot.get_me()
                 ref_link = f"https://t.me/{me.username}?start=resref_{owner_id}"
-                percent = (await asyncio.to_thread(db.get_setting, "reseller_inline_commission_percent", "10"))
+                percent = (await asyncio.to_thread(db.get_inline_reseller_stats, owner_id))["percent"]
                 note = (
                     f"\n\n🔗 لینک اختصاصی فروش شما داخل همین بات:\n{ref_link}\n\n"
                     f"هر مشتری که با این لینک وارد شود و از شما خرید کند، {percent}٪ از مبلغ هر خرید "
@@ -12790,7 +12903,7 @@ def create_admin_router(db, is_main_bot: bool = True, bot_manager=None) -> Route
         await state.update_data(tut_device_id=device_id)
         await safe_edit(
             call,
-            "متن، عکس (با کپشن دلخواه) یا ویدیو (با کپشن دلخواه) این مرحله را بفرست. "
+            "متن، عکس، ویدیو یا فایل (PDF، APK، ZIP و ...؛ همگی با کپشن دلخواه) این مرحله را بفرست. "
             "مراحل به همان ترتیبی که اضافه می‌کنی برای کاربر فرستاده می‌شوند.",
             reply_markup=kb.admin_back_kb(f"adm_tut_steps:{device_id}"),
         )
@@ -12810,10 +12923,15 @@ def create_admin_router(db, is_main_bot: bool = True, bot_manager=None) -> Route
         text = message.html_text if (message.text or message.caption) else ""
         photo_file_id = message.photo[-1].file_id if message.photo else None
         video_file_id = message.video.file_id if message.video else None
-        if not text and not photo_file_id and not video_file_id:
-            await message.answer(tr("لطفاً متن، عکس یا ویدیو ارسال کنید."))
+        document = message.document
+        document_file_id = document.file_id if document else None
+        document_name = (document.file_name or None) if document else None
+        if not text and not photo_file_id and not video_file_id and not document_file_id:
+            await message.answer(tr("لطفاً متن، عکس، ویدیو یا فایل ارسال کنید."))
             return
-        (await asyncio.to_thread(db.add_tutorial_step, device_id, text or None, photo_file_id, video_file_id))
+        (await asyncio.to_thread(
+            db.add_tutorial_step, device_id, text or None, photo_file_id, video_file_id, document_file_id, document_name,
+        ))
         (await asyncio.to_thread(db.log_admin_action, message.from_user.id, "tutorial_step_add", f"مرحله‌ی جدید برای دستگاه #{device_id}"))
         await state.clear()
         steps = await asyncio.to_thread(db.get_tutorial_steps, device_id)

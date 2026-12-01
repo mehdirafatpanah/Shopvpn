@@ -1432,7 +1432,7 @@ def tutorial_device_steps_admin_kb(device_id: int, steps) -> InlineKeyboardMarku
         ],
     ]
     for i, s in enumerate(steps, start=1):
-        kind = "🎬" if s["video_file_id"] else ("🖼" if s["photo_file_id"] else "📝")
+        kind = "🎬" if s["video_file_id"] else ("🖼" if s["photo_file_id"] else ("📎" if s["document_file_id"] else "📝"))
         rows.append([
             InlineKeyboardButton(text=tr(f"{kind} مرحله {i}"), callback_data="noop"),
             InlineKeyboardButton(text="🗑", callback_data=f"adm_tut_step_del:{s['id']}:{device_id}"),
@@ -2774,6 +2774,8 @@ def delivery_settings_kb(db) -> InlineKeyboardMarkup:
     individual_text = "✅ ارسال کانفیگ‌های تکی: فعال" if individual_on else "❌ ارسال کانفیگ‌های تکی: غیرفعال"
     post_text_label = "📝 متن دلخواه بعد از ارسال کانفیگ: تنظیم‌شده" if post_text_set else "📝 متن دلخواه بعد از ارسال کانفیگ: تنظیم‌نشده"
     import config_delivery as _cd
+    import delivery_styles as _ds
+    style_label = _ds.STYLE_LABELS[_ds.normalize_style(db.get_setting(_ds.STYLE_SETTING_KEY, _ds.STYLE_DEFAULT))]
     if not _cd.has_qr_background():
         qr_bg_label = "🖼 پس‌زمینه QR: تنظیم‌نشده"
     elif _cd.qr_background_enabled(db):
@@ -2784,11 +2786,24 @@ def delivery_settings_kb(db) -> InlineKeyboardMarkup:
         [InlineKeyboardButton(text=sub_link_text, callback_data="adm_deliver_sublink_toggle")],
         [InlineKeyboardButton(text=individual_text, callback_data="adm_deliver_individual_toggle")],
         [InlineKeyboardButton(text=tr("✅ ارسال فایل WireGuard/OpenVPN: فعال" if vpn_files_on else "❌ ارسال فایل WireGuard/OpenVPN: غیرفعال"), callback_data="adm_deliver_vpnfiles_toggle")],
+        [InlineKeyboardButton(text=tr("🎨 سبک پیام تحویل:") + " " + tr(style_label), callback_data="adm_deliver_style_menu")],
         [InlineKeyboardButton(text=post_text_label, callback_data="adm_edit_post_delivery_text")],
         [InlineKeyboardButton(text=test_text_label, callback_data="adm_edit_test_delivery_text")],
         [InlineKeyboardButton(text=qr_bg_label, callback_data="adm_qr_background_menu")],
         [InlineKeyboardButton(text=tr("⬅️ بازگشت"), callback_data="adm_cat:products")],
     ]
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def delivery_style_menu_kb(db) -> InlineKeyboardMarkup:
+    """منوی انتخاب سبک پیام تحویل کانفیگ؛ سبک فعلی با ✅ مشخص است."""
+    import delivery_styles as _ds
+    current = _ds.normalize_style(db.get_setting(_ds.STYLE_SETTING_KEY, _ds.STYLE_DEFAULT))
+    rows = [
+        [InlineKeyboardButton(text=("✅ " if key == current else "") + tr(label), callback_data=f"adm_deliver_style:{key}")]
+        for key, label in _ds.STYLE_OPTIONS
+    ]
+    rows.append([InlineKeyboardButton(text=tr("⬅️ بازگشت"), callback_data="adm_delivery_settings")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
@@ -4613,6 +4628,12 @@ def referral_settings_kb(db) -> InlineKeyboardMarkup:
     renewal_max = int(db.get_setting("referral_renewal_max_count", "0") or 0)
     renewal_max_text = f"{renewal_max} تمدید" if renewal_max > 0 else "نامحدود"
 
+    topup_percent = db.get_setting("referral_topup_percent", "0")
+    topup_max = int(db.get_setting("referral_topup_max_count", "0") or 0)
+    topup_max_text = f"{topup_max} شارژ" if topup_max > 0 else "نامحدود"
+    topup_min = int(db.get_setting("referral_topup_min_amount", "0") or 0)
+    topup_min_text = f"{topup_min:,} تومان" if topup_min > 0 else "بدون حداقل"
+
     master_enabled = db.get_setting("referral_button_enabled", "1") == "1"
     master_text = "🔴 غیرفعال کردن کل سیستم زیرمجموعه‌گیری" if master_enabled else "🟢 فعال کردن کل سیستم زیرمجموعه‌گیری"
 
@@ -4646,6 +4667,12 @@ def referral_settings_kb(db) -> InlineKeyboardMarkup:
         [InlineKeyboardButton(text=tr(f"درصد پورسانت تمدید: {renewal_percent}% (۰=غیرفعال) | سقف: {renewal_max_text}"), callback_data="noop")],
         [InlineKeyboardButton(text=tr("✏️ تغییر درصد پورسانت تمدید"), callback_data="adm_referral_renewal_percent_edit")],
         [InlineKeyboardButton(text=tr("✏️ تغییر سقف تعداد تمدیدها (۰=نامحدود)"), callback_data="adm_referral_renewal_max_edit")],
+
+        [InlineKeyboardButton(text=tr("⑤ پورسانت درصدی روی شارژ کیف پول زیرمجموعه"), callback_data="noop")],
+        [InlineKeyboardButton(text=tr(f"درصد: {topup_percent}% (۰=غیرفعال) | سقف: {topup_max_text} | حداقل: {topup_min_text}"), callback_data="noop")],
+        [InlineKeyboardButton(text=tr("✏️ تغییر درصد پورسانت شارژ"), callback_data="adm_referral_topup_percent_edit")],
+        [InlineKeyboardButton(text=tr("✏️ تغییر سقف تعداد شارژها (۰=نامحدود)"), callback_data="adm_referral_topup_max_edit")],
+        [InlineKeyboardButton(text=tr("✏️ تغییر حداقل مبلغ شارژ (۰=بدون حداقل)"), callback_data="adm_referral_topup_min_edit")],
 
         [InlineKeyboardButton(text=tr("⬅️ بازگشت"), callback_data="adm_cat:marketing")],
     ]
