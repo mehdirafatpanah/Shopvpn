@@ -1282,8 +1282,12 @@ async function renderPage(tab) {
 
 
 /* ====================================================== bulk operations === */
-// عملیات گروهی: انتخاب محصول + تعداد ← ساخت دسته‌ای سرویس‌ها روی پنل/نود ← کپی همه‌ی لینک‌های ساب.
 let BULK_POLL = null;
+let BULK_ACT_POLL = null;
+function bulkStopPolls() {
+  if (BULK_POLL) { clearInterval(BULK_POLL); BULK_POLL = null; }
+  if (BULK_ACT_POLL) { clearInterval(BULK_ACT_POLL); BULK_ACT_POLL = null; }
+}
 function bulkCopy(text, okMsg) {
   const done = () => toast(okMsg || 'کپی شد.');
   const fallback = () => {
@@ -1306,11 +1310,16 @@ function bulkDownload(name, text, mime) {
   setTimeout(() => URL.revokeObjectURL(a.href), 2000);
 }
 const BULK_STATUS = { queued: 'در صف', running: 'در حال ساخت...', done: 'کامل شد', partial: 'ناقص تمام شد', failed: 'ناموفق' };
+const BULK_ACTION_LABEL = { enable: 'فعال‌سازی', disable: 'غیرفعال‌سازی', extend: 'تمدید/افزودن حجم', delete: 'حذف سرویس‌ها', regen: 'تازه‌سازی لینک' };
+const bulkTitle = j => (j.label ? `${esc(j.label)} · ` : '') + esc(j.product_name);
+const bulkIsActive = j => ['queued', 'running'].includes(j.status);
+const canResume = j => ['partial', 'failed'].includes(j.status) && j.done < j.total && hasPerm('catalog');
 
 async function renderBulkOps() {
-  if (BULK_POLL) { clearInterval(BULK_POLL); BULK_POLL = null; }
+  bulkStopPolls();
   const info = await apiGet('/bulk/products');
   const products = info.products || [];
+  const canManage = hasPerm('users');
   const opts = products.map(p => {
     const vol = Number(p.volume_gb) ? `${p.volume_gb} گیگ` : 'نامحدود';
     const days = Number(p.duration_days) ? `${p.duration_days} روز` : 'نامحدود';
@@ -1318,7 +1327,7 @@ async function renderBulkOps() {
   }).join('');
   setContent(`
     <section class="hero"><div><h2>⚡ عملیات گروهی</h2>
-      <p>یک محصول و تعداد را انتخاب کن؛ همان تعداد سرویس واقعی روی پنل ساخته می‌شود و می‌توانی همه‌ی لینک‌های ساب را یکجا کپی کنی.</p></div></section>
+      <p>یک محصول و تعداد را انتخاب کن؛ همان تعداد سرویس واقعی روی پنل ساخته می‌شود. هر دسته ذخیره می‌شود و بعداً می‌توانی لینک‌ها را دوباره کپی کنی و سرویس‌های دسته را گروهی فعال/غیرفعال، تمدید یا حذف کنی.</p></div></section>
     <div class="card" style="max-width:760px">
       <h3>ساخت گروهی سرویس</h3>
       ${products.length ? '' : '<p class="card-sub">هیچ محصولی با «اتصال مستقیم به پنل/نود» وجود ندارد. محصول بانک کانفیگ به‌صورت گروهی ساخته نمی‌شود.</p>'}
@@ -1326,6 +1335,8 @@ async function renderBulkOps() {
         <label class="field"><span>محصول</span><select class="input" id="bk-product">${opts}</select></label>
         <label class="field"><span>تعداد (حداکثر ${info.max_quantity})</span>
           <input class="input" id="bk-qty" type="number" min="1" max="${info.max_quantity}" value="100" dir="ltr"></label>
+        <label class="field"><span>برچسب دسته (اختیاری)</span>
+          <input class="input" id="bk-label" type="text" maxlength="60" placeholder="مثلاً: فروش عمده آذر"></label>
       </div>
       <div style="display:flex;gap:6px;flex-wrap:wrap;margin:6px 0 10px">
         ${[10, 50, 100, 200, 500].map(n => `<button class="btn btn-sm" type="button" data-bk-qty="${n}">${n}</button>`).join('')}
@@ -1340,57 +1351,262 @@ async function renderBulkOps() {
       <button class="btn btn-primary" id="bk-start" ${products.length ? '' : 'disabled'}>🚀 شروع ساخت</button>
     </div>
     <div id="bk-job"></div>
-    <div class="card" style="max-width:760px"><h3>عملیات‌های اخیر</h3><div id="bk-history" class="card-sub">در حال بارگذاری...</div></div>`);
+    <div class="card" style="max-width:760px"><h3>دسته‌های ساخته‌شده</h3><div id="bk-history" class="card-sub">در حال بارگذاری...</div></div>`);
 
   $$('[data-bk-qty]', content()).forEach(b => b.onclick = () => { $('#bk-qty').value = b.dataset.bkQty; });
 
-  const showJob = (job) => {
-    const pct = job.total ? Math.round(job.done * 100 / job.total) : 0;
-    const finished = !['queued', 'running'].includes(job.status);
-    const links = job.links || [];
-    $('#bk-job').innerHTML = `
-      <div class="card" style="max-width:760px">
-        <h3>${esc(job.product_name)} — ${BULK_STATUS[job.status] || esc(job.status)}</h3>
-        <div style="height:10px;border-radius:99px;background:var(--panel-2);overflow:hidden;margin:8px 0">
-          <div style="height:100%;width:${pct}%;background:var(--accent, #4f8cff);transition:width .3s"></div></div>
-        <p class="card-sub">${job.done} از ${job.total} ساخته شد (${pct}٪)</p>
-        ${job.error ? `<p style="color:var(--danger, #ff6b52);font-size:13px;line-height:1.9">⛔️ ${esc(job.error)}<br>سرویس‌های ساخته‌شده تا اینجا حفظ شده‌اند.</p>` : ''}
-        ${links.length ? `
-          <textarea class="input" id="bk-links" rows="8" readonly dir="ltr" style="font-family:monospace;font-size:12px;white-space:pre">${esc(links.join('\n'))}</textarea>
-          <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px">
-            <button class="btn btn-primary" id="bk-copy">📋 کپی همه لینک‌های ساب (${links.length})</button>
-            <button class="btn" id="bk-txt">⬇️ دانلود TXT</button>
-            <button class="btn" id="bk-csv">⬇️ دانلود CSV (نام + لینک)</button>
-          </div>` : ''}
-        ${finished ? '' : '<p class="card-sub">صفحه را نبند؛ ساخت در پس‌زمینه ادامه دارد و می‌توانی بعداً از «عملیات‌های اخیر» برگردی.</p>'}
-      </div>`;
-    if (links.length) {
-      $('#bk-copy').onclick = () => bulkCopy(links.join('\n'), `${links.length} لینک کپی شد.`);
-      $('#bk-txt').onclick = () => bulkDownload(`subs-${job.id}.txt`, links.join('\n'));
-      $('#bk-csv').onclick = () => bulkDownload(`subs-${job.id}.csv`,
-        'username,link\n' + links.map((l, i) => `${(job.usernames || [])[i] || ''},${l}`).join('\n'), 'text/csv');
-    }
-  };
+  let OPEN = null;
+  const selected = new Set();
+  const alive = () => CURRENT_TAB === 'bulk' && $('#bk-job');
+
   const loadHistory = async () => {
     const el = $('#bk-history'); if (!el) return;
     const jobs = await apiGet('/bulk/jobs').catch(() => []);
     el.innerHTML = jobs.length ? jobs.map(j => `
       <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:6px 0;border-bottom:1px solid var(--border, #2a2f3a)">
-        <span>${esc(j.product_name)} · ${j.done}/${j.total} · ${BULK_STATUS[j.status] || esc(j.status)} · ${new Date(j.created_at * 1000).toLocaleString('fa-IR')}</span>
-        <button class="btn btn-sm" data-bk-open="${j.id}">نمایش</button></div>`).join('')
-      : 'هنوز عملیاتی انجام نشده (تاریخچه با ری‌استارت سرور پاک می‌شود).';
-    $$('[data-bk-open]', el).forEach(b => b.onclick = async () => {
-      try { const j = await apiGet('/bulk/jobs/' + b.dataset.bkOpen); showJob(j); if (['queued', 'running'].includes(j.status)) poll(j.id); } catch (e) { handleErr(e); }
+        <span>${bulkTitle(j)} · ${j.done}/${j.total} · ${BULK_STATUS[j.status] || esc(j.status)}${bulkIsActive(j) ? '' : ` · فعال ${j.enabled_count}${j.gone_count ? ` · حذف‌شده ${j.gone_count}` : ''}`} · ${new Date(j.created_at * 1000).toLocaleString('fa-IR')}</span>
+        <button class="btn btn-sm" data-bk-open="${j.id}">مدیریت</button></div>`).join('')
+      : 'هنوز عملیاتی انجام نشده.';
+    $$('[data-bk-open]', el).forEach(b => b.onclick = () => openJob(b.dataset.bkOpen, true));
+  };
+
+  const actionBar = job => {
+    if (!canManage || bulkIsActive(job) || !(job.items_detail || []).length) return '';
+    return `
+      <div style="display:flex;gap:6px;flex-wrap:wrap;margin:10px 0" id="bk-actions">
+        <button class="btn btn-sm" data-bk-act="enable">🟢 فعال‌سازی</button>
+        <button class="btn btn-sm" data-bk-act="disable">🔴 غیرفعال‌سازی</button>
+        <button class="btn btn-sm" data-bk-act="extend">➕ تمدید / افزودن حجم</button>
+        ${info.dsub_enabled ? '<button class="btn btn-sm" data-bk-act="regen">🔄 تازه‌سازی لینک</button>' : ''}
+        <button class="btn btn-sm" data-bk-act="delete" style="color:var(--danger, #ff6b52)">🗑 حذف سرویس‌ها</button>
+      </div>
+      <p class="card-sub" id="bk-sel-hint"></p>
+      <div id="bk-act-status"></div>`;
+  };
+
+  const itemsTable = job => {
+    const items = job.items_detail || [];
+    if (!items.length) return '';
+    return `
+      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px">
+        <input class="input" id="bk-filter" type="search" placeholder="جستجوی نام سرویس..." dir="ltr" style="flex:1;min-width:160px">
+        <select class="input" id="bk-state" style="width:auto">
+          <option value="">همه‌ی وضعیت‌ها</option><option value="on">فعال</option><option value="off">غیرفعال</option><option value="gone">حذف‌شده</option>
+        </select>
+      </div>
+      <div style="max-height:360px;overflow:auto;border:1px solid var(--border, #2a2f3a);border-radius:10px;margin-top:8px">
+        <table class="table" style="width:100%;font-size:12.5px">
+          <thead><tr>${canManage ? '<th style="width:32px"><input type="checkbox" id="bk-sel-all"></th>' : ''}<th>سرویس</th><th>وضعیت</th><th>انقضا</th><th></th></tr></thead>
+          <tbody>${items.map(i => `
+            <tr data-bk-name="${esc(String(i.username).toLowerCase())}" data-bk-state="${i.gone ? 'gone' : i.enabled ? 'on' : 'off'}">${canManage ? `<td>${i.manageable ? `<input type="checkbox" data-bk-sel="${i.item_id}">` : ''}</td>` : ''}
+              <td dir="ltr" style="font-family:monospace">${esc(i.username)}</td>
+              <td>${i.gone ? '<span class="chip" style="color:#94A3B8">حذف‌شده</span>'
+                : i.enabled === null ? '<span class="chip">—</span>'
+                : i.enabled ? '<span class="chip" style="color:#34D399">فعال</span>' : '<span class="chip" style="color:#FB7185">غیرفعال</span>'}</td>
+              <td>${i.expires_at && String(i.expires_at).trim() ? fmtDate(i.expires_at) : '—'}</td>
+              <td>${i.link ? `<button class="btn btn-sm" data-bk-link="${i.item_id}">کپی لینک</button>` : ''}</td></tr>`).join('')}
+          </tbody></table></div>`;
+  };
+
+  const updateSelHint = () => {
+    const el = $('#bk-sel-hint'); if (!el) return;
+    el.textContent = selected.size ? `${selected.size} سرویس انتخاب شده؛ عملیات فقط روی همین‌ها اعمال می‌شود.` : 'چیزی انتخاب نشده؛ عملیات روی همه‌ی سرویس‌های این دسته اعمال می‌شود.';
+  };
+
+  const runAction = async (job, action, extra) => {
+    const payload = { action, item_ids: selected.size ? [...selected] : null, ...(extra || {}) };
+    try {
+      const st = await apiPost(`/bulk/jobs/${job.id}/action`, payload);
+      showActionStatus(job, st);
+      pollAction(job);
+    } catch (e) { handleErr(e); }
+  };
+
+  const showActionStatus = (job, st) => {
+    const el = $('#bk-act-status'); if (!el) return;
+    if (!st || st.state === 'idle') { el.innerHTML = ''; return; }
+    const pct = st.total ? Math.round(st.done * 100 / st.total) : 0;
+    const failed = st.failed || [];
+    el.innerHTML = `
+      <div class="card" style="padding:10px;margin:6px 0">
+        <b>${BULK_ACTION_LABEL[st.action] || esc(st.action)}</b> — ${st.state === 'running' ? 'در حال اجرا...' : 'پایان'}
+        <div style="height:8px;border-radius:99px;background:var(--panel-2);overflow:hidden;margin:6px 0">
+          <div style="height:100%;width:${pct}%;background:var(--accent, #4f8cff);transition:width .3s"></div></div>
+        <div class="card-sub">${st.done} از ${st.total} · موفق ${st.ok} · ناموفق ${failed.length}</div>
+        ${failed.length ? `<details><summary class="card-sub" style="cursor:pointer">جزئیات خطاها</summary>
+          <div style="font-size:12px;line-height:1.9;white-space:pre-wrap;color:var(--danger, #ff6b52)">${esc(failed.slice(0, 50).join('\n'))}${failed.length > 50 ? `\n... و ${failed.length - 50} مورد دیگر` : ''}</div></details>` : ''}
+      </div>`;
+  };
+
+  const pollAction = job => {
+    if (BULK_ACT_POLL) clearInterval(BULK_ACT_POLL);
+    BULK_ACT_POLL = setInterval(async () => {
+      if (!alive() || !OPEN || OPEN.id !== job.id) { clearInterval(BULK_ACT_POLL); BULK_ACT_POLL = null; return; }
+      try {
+        const st = await apiGet(`/bulk/jobs/${job.id}/action-status`);
+        showActionStatus(job, st);
+        if (st.state !== 'running') {
+          clearInterval(BULK_ACT_POLL); BULK_ACT_POLL = null;
+          toast(`${BULK_ACTION_LABEL[st.action] || 'عملیات'}: ${st.ok} از ${st.total} موفق.`, st.failed && st.failed.length > 0);
+          const fresh = await apiGet('/bulk/jobs/' + job.id);
+          selected.clear();
+          showJob(fresh, st);
+          loadHistory();
+        }
+      } catch (e) { clearInterval(BULK_ACT_POLL); BULK_ACT_POLL = null; handleErr(e); }
+    }, 1500);
+  };
+
+  const askExtend = job => {
+    openModal('تمدید / افزودن حجم', `
+      <p class="card-sub">مقدار واردشده به هر سرویس انتخاب‌شده اضافه می‌شود (${selected.size ? selected.size + ' سرویس انتخاب‌شده' : 'همه‌ی سرویس‌های دسته'}).</p>
+      <div class="form-grid">
+        <label class="field"><span>حجم (گیگ)</span><input class="input" id="bk-x-vol" type="number" min="0" step="any" value="0" dir="ltr"></label>
+        <label class="field"><span>روز</span><input class="input" id="bk-x-days" type="number" min="0" value="0" dir="ltr"></label>
+      </div>
+      <div class="modal-actions"><button class="btn btn-primary" id="bk-x-ok">اعمال</button></div>`,
+    (body, close) => {
+      $('#bk-x-ok', body).onclick = () => {
+        const volume_gb = parseFloat($('#bk-x-vol', body).value) || 0;
+        const days = parseInt($('#bk-x-days', body).value, 10) || 0;
+        if (volume_gb <= 0 && days <= 0) return toast('حجم یا روز را وارد کن.', true);
+        close(); runAction(job, 'extend', { volume_gb, days });
+      };
     });
   };
-  const poll = (id) => {
+
+  const askConfirm = (job, action, text) => {
+    openModal(BULK_ACTION_LABEL[action], `
+      <p style="font-size:13px;line-height:2">${text}</p>
+      <div class="modal-actions"><button class="btn btn-primary" id="bk-c-ok">بله، انجام بده</button></div>`,
+    (body, close) => { $('#bk-c-ok', body).onclick = () => { close(); runAction(job, action); }; });
+  };
+
+  const showJob = (job, lastAction) => {
+    OPEN = job;
+    const pct = job.total ? Math.round(job.done * 100 / job.total) : 0;
+    const links = job.links || [];
+    $('#bk-job').innerHTML = `
+      <div class="card" style="max-width:760px">
+        <div style="display:flex;justify-content:space-between;gap:8px;align-items:flex-start;flex-wrap:wrap">
+          <h3 style="margin:0">${bulkTitle(job)} — ${BULK_STATUS[job.status] || esc(job.status)}</h3>
+          ${bulkIsActive(job) ? '' : `<div style="display:flex;gap:6px;flex-wrap:wrap">${canResume(job) ? `<button class="btn btn-sm btn-primary" id="bk-resume">▶️ ادامه ساخت (${job.total - job.done} باقی‌مانده)</button>` : ''}<button class="btn btn-sm" id="bk-rename">✏️ برچسب</button><button class="btn btn-sm" id="bk-rm" style="color:var(--danger, #ff6b52)">حذف رکورد</button></div>`}
+        </div>
+        <div style="height:10px;border-radius:99px;background:var(--panel-2);overflow:hidden;margin:8px 0">
+          <div style="height:100%;width:${pct}%;background:var(--accent, #4f8cff);transition:width .3s"></div></div>
+        <p class="card-sub">${job.done} از ${job.total} ساخته شد (${pct}٪)${bulkIsActive(job) ? '' : ` · فعال: ${job.enabled_count}${job.gone_count ? ` · حذف‌شده: ${job.gone_count}` : ''}`}</p>
+        ${job.error ? `<p style="color:var(--danger, #ff6b52);font-size:13px;line-height:1.9">⛔️ ${esc(job.error)}<br>سرویس‌های ساخته‌شده تا اینجا حفظ شده‌اند.</p>` : ''}
+        ${links.length ? `
+          <textarea class="input" id="bk-links" rows="6" readonly dir="ltr" style="font-family:monospace;font-size:12px;white-space:pre">${esc(links.join('\n'))}</textarea>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px">
+            <button class="btn btn-primary" id="bk-copy">📋 کپی همه لینک‌های ساب (${links.length})</button>
+            <button class="btn" id="bk-txt">⬇️ دانلود TXT</button>
+            <button class="btn" id="bk-csv">⬇️ دانلود CSV (نام + لینک)</button>
+            <button class="btn" id="bk-copy-sel">📋 کپی لینک‌های انتخاب‌شده</button>
+          </div>` : ''}
+        ${bulkIsActive(job) ? '<p class="card-sub">صفحه را نبند؛ ساخت در پس‌زمینه ادامه دارد و هر زمان می‌توانی از «دسته‌های ساخته‌شده» برگردی.</p>' : ''}
+        ${actionBar(job)}
+        ${itemsTable(job)}
+      </div>`;
+    if (links.length) {
+      $('#bk-copy').onclick = () => bulkCopy(links.join('\n'), `${links.length} لینک کپی شد.`);
+      $('#bk-txt').onclick = () => bulkDownload(`subs-${job.id}.txt`, links.join('\n'));
+      $('#bk-csv').onclick = () => bulkDownload(`subs-${job.id}.csv`,
+        'username,link\n' + (job.usernames || []).map((u, i) => `${u},${links[i] || ''}`).join('\n'), 'text/csv');
+    }
+    $$('[data-bk-link]', $('#bk-job')).forEach(b => b.onclick = () => {
+      const it = (job.items_detail || []).find(x => String(x.item_id) === b.dataset.bkLink);
+      if (it) bulkCopy(it.link, 'لینک کپی شد.');
+    });
+    const all = $('#bk-sel-all');
+    const visibleRows = () => $$('tbody tr', $('#bk-job')).filter(tr => tr.style.display !== 'none');
+    if (all) all.onchange = () => {
+      selected.clear();
+      $$('[data-bk-sel]', $('#bk-job')).forEach(c => { c.checked = false; });
+      visibleRows().forEach(tr => {
+        const c = tr.querySelector('[data-bk-sel]');
+        if (c) { c.checked = all.checked; if (all.checked) selected.add(parseInt(c.dataset.bkSel, 10)); }
+      });
+      updateSelHint();
+    };
+    const applyFilter = () => {
+      const q = ($('#bk-filter').value || '').trim().toLowerCase(), st = $('#bk-state').value;
+      $$('tbody tr', $('#bk-job')).forEach(tr => {
+        tr.style.display = (!q || tr.dataset.bkName.includes(q)) && (!st || tr.dataset.bkState === st) ? '' : 'none';
+      });
+      if (all) all.checked = false;
+    };
+    if ($('#bk-filter')) { $('#bk-filter').oninput = applyFilter; $('#bk-state').onchange = applyFilter; }
+    const copySel = $('#bk-copy-sel');
+    if (copySel) copySel.onclick = () => {
+      const pick = (job.items_detail || []).filter(i => i.link && (selected.size ? selected.has(i.item_id) : true));
+      if (!pick.length) return toast('لینکی برای کپی وجود ندارد.', true);
+      bulkCopy(pick.map(i => i.link).join('\n'), `${pick.length} لینک کپی شد.`);
+    };
+    const resume = $('#bk-resume');
+    if (resume) resume.onclick = async () => {
+      resume.disabled = true;
+      try { const j = await apiPost(`/bulk/jobs/${job.id}/resume`, {}); openJob(j.id, false); loadHistory(); }
+      catch (e) { resume.disabled = false; handleErr(e); }
+    };
+    $$('[data-bk-sel]', $('#bk-job')).forEach(c => c.onchange = () => {
+      const id = parseInt(c.dataset.bkSel, 10);
+      c.checked ? selected.add(id) : selected.delete(id);
+      updateSelHint();
+    });
+    updateSelHint();
+    $$('[data-bk-act]', $('#bk-job')).forEach(b => b.onclick = () => {
+      const act = b.dataset.bkAct;
+      const scope = selected.size ? `${selected.size} سرویس انتخاب‌شده` : `همه‌ی ${(job.items_detail || []).filter(i => i.manageable).length} سرویس این دسته`;
+      if (act === 'extend') return askExtend(job);
+      if (act === 'delete') return askConfirm(job, act, `${scope} هم از پنل VPN و هم از دیتابیس <strong>برای همیشه حذف</strong> می‌شود. این کار برگشت‌پذیر نیست. مطمئنی؟`);
+      if (act === 'regen') return askConfirm(job, act, `توکن ساب ${scope} تازه می‌شود و لینک‌های قبلی از کار می‌افتند. مطمئنی؟`);
+      askConfirm(job, act, `${BULK_ACTION_LABEL[act]} روی ${scope} اعمال می‌شود. مطمئنی؟`);
+    });
+    const ren = $('#bk-rename');
+    if (ren) ren.onclick = () => openModal('برچسب دسته', `
+      <label class="field"><span>برچسب</span><input class="input" id="bk-l-in" maxlength="60" value="${esc(job.label || '')}"></label>
+      <div class="modal-actions"><button class="btn btn-primary" id="bk-l-ok">ذخیره</button></div>`,
+    (body, close) => {
+      $('#bk-l-ok', body).onclick = async () => {
+        try { await apiPut(`/bulk/jobs/${job.id}/label`, { label: $('#bk-l-in', body).value }); close(); openJob(job.id, false); loadHistory(); }
+        catch (e) { handleErr(e); }
+      };
+    });
+    const rm = $('#bk-rm');
+    if (rm) rm.onclick = () => openModal('حذف رکورد دسته', `
+      <p style="font-size:13px;line-height:2">فقط رکورد این دسته از تاریخچه پاک می‌شود؛ خود سرویس‌ها روی پنل و در بخش «کاربران» می‌مانند. مطمئنی؟</p>
+      <div class="modal-actions"><button class="btn btn-primary" id="bk-rm-ok">حذف رکورد</button></div>`,
+    (body, close) => {
+      $('#bk-rm-ok', body).onclick = async () => {
+        try { await apiDelete(`/bulk/jobs/${job.id}`); close(); OPEN = null; $('#bk-job').innerHTML = ''; loadHistory(); }
+        catch (e) { close(); handleErr(e); }
+      };
+    });
+    if (lastAction) showActionStatus(job, lastAction);
+  };
+
+  const openJob = async (id, scroll) => {
+    try {
+      const job = await apiGet('/bulk/jobs/' + id);
+      selected.clear();
+      if (BULK_ACT_POLL) { clearInterval(BULK_ACT_POLL); BULK_ACT_POLL = null; }
+      showJob(job);
+      if (scroll) $('#bk-job').scrollIntoView({ behavior: 'smooth', block: 'start' });
+      if (bulkIsActive(job)) poll(job.id);
+      const st = await apiGet(`/bulk/jobs/${job.id}/action-status`).catch(() => null);
+      if (st && st.state === 'running') { showActionStatus(job, st); pollAction(job); }
+    } catch (e) { handleErr(e); }
+  };
+
+  const poll = id => {
     if (BULK_POLL) clearInterval(BULK_POLL);
     BULK_POLL = setInterval(async () => {
-      if (CURRENT_TAB !== 'bulk' || !$('#bk-job')) { clearInterval(BULK_POLL); BULK_POLL = null; return; }
+      if (!alive()) { clearInterval(BULK_POLL); BULK_POLL = null; return; }
       try {
         const j = await apiGet('/bulk/jobs/' + id);
         showJob(j);
-        if (!['queued', 'running'].includes(j.status)) {
+        if (!bulkIsActive(j)) {
           clearInterval(BULK_POLL); BULK_POLL = null; loadHistory();
           toast(j.status === 'done' ? `${j.done} سرویس ساخته شد.` : 'عملیات با خطا متوقف شد.', j.status !== 'done');
         }
@@ -1404,6 +1620,7 @@ async function renderBulkOps() {
     const pid = parseInt(sel.value, 10);
     const qty = parseInt($('#bk-qty').value, 10);
     const uid = parseInt($('#bk-user').value, 10);
+    const label = ($('#bk-label').value || '').trim();
     if (!pid) return toast('محصول را انتخاب کن.', true);
     if (!qty || qty < 1 || qty > info.max_quantity) return toast(`تعداد باید بین ۱ تا ${info.max_quantity} باشد.`, true);
     openModal('تایید ساخت گروهی', `
@@ -1414,7 +1631,8 @@ async function renderBulkOps() {
         const btn = $('#bk-confirm', body); btn.disabled = true; btn.textContent = 'در حال شروع...';
         try {
           const job = await apiPost('/bulk/provision', { product_id: pid, quantity: qty, user_id: uid || null });
-          close(); showJob(job); poll(job.id); loadHistory();
+          if (label) await apiPut(`/bulk/jobs/${job.id}/label`, { label }).catch(() => null);
+          close(); openJob(job.id, false); loadHistory();
         } catch (e) { close(); handleErr(e); }
       };
     });
@@ -4617,7 +4835,7 @@ async function openAssignProductModal(tgId, onDone) {
   openModal(`اختصاص محصول به کاربر ${tgId}`, `
     <div class="form-grid">
       <label class="field"><span>جستجوی محصول</span><input class="input" id="ap-search" type="text" placeholder="نام محصول یا دسته..."></label>
-      <label class="field"><span>محصول</span><select class="input" id="ap-product" size="8"></select></label>
+      <label class="field"><span>محصول</span><select class="input" id="ap-product" size="8" style="height:auto;min-height:220px;padding:6px"></select></label>
       <label class="field"><span>تعداد</span><input class="input" id="ap-qty" type="number" min="1" max="20" value="1"></label>
       <div class="hint-text">محصول رایگان و مثل یک خرید تاییدشده برای کاربر ساخته/ارسال می‌شود. محصولاتی که کاربر قبلاً ندارد بالای لیست‌اند.</div>
       <button class="btn btn-primary" id="ap-go">اختصاص محصول</button>

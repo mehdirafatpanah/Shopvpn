@@ -3585,3 +3585,8 @@ button.go-fstat:focus-visible{ outline:none; box-shadow:var(--focus-ring); }
 .go-flow{ height:22px; margin:22px 0; }
 .go-flow-stats{ flex:1; }
 .go-fstat{ justify-content:center; }
+
+select[size]:not([size="1"]), select[multiple]{
+  height:auto !important; min-height:160px; padding-block:6px !important; overflow-y:auto;
+}
+select[size]:not([size="1"]) option, select[multiple] option{ padding:6px 8px; }
