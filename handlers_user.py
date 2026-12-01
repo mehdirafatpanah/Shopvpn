@@ -6382,7 +6382,7 @@ def create_user_router(db, is_main_bot: bool = True, bot_manager=None) -> Router
         add_volume: int, add_days: int, price: int, summary_label: str,
         state: FSMContext, edit_fn, send_fn, bot: Bot, user_limit: int = None,
         discount_code_id: int = None, discount_amount: int = 0,
-        carry_volume: int = None, carry_time: int = None,
+        carry_volume: int = None, carry_time: int = None, tier_discount_amount: int = 0,
     ) -> None:
         """ساخت سفارش تمدید + مسیر پرداخت مشترک، هم برای «تمدید کامل» (بر اساس
         قیمت پلن انتخابی) و هم برای «تمدید حجم/زمان» (بر اساس نرخ ثابت هر واحد).
@@ -6403,7 +6403,7 @@ def create_user_router(db, is_main_bot: bool = True, bot_manager=None) -> Router
         order_id = (await asyncio.to_thread(
             db.create_renewal_order, user_tg_id, target_kind, target_id, mode,
             add_volume, add_days, price, wallet_used, user_limit, discount_code_id, discount_amount,
-            carry_volume, carry_time,
+            carry_volume, carry_time, tier_discount_amount,
         ))
         order = (await asyncio.to_thread(db.get_order, order_id))
 
@@ -6767,6 +6767,14 @@ def create_user_router(db, is_main_bot: bool = True, bot_manager=None) -> Router
         else:
             users = 0
 
+        tier_amount = 0
+        if mode == "full":
+            tier_info = await _tier_info(user_tg_id, price, 1)
+            if tier_info["amount"] > 0:
+                tier_amount = tier_info["amount"]
+                price = tier_info["total_after"]
+                product_label = f"{product_label} (تخفیف سطح {tier_info['title']} {tier_info['percent']}٪)"
+
         # تخفیف تمدید کامل زودهنگام: اگر ادمین فعال کرده باشد و تا انقضای
         # واقعی این سرویس حداکثر N روز مانده باشد، به‌صورت خودکار و بدون
         # نیاز به کد تخفیف روی قیمت پلن انتخاب‌شده اعمال می‌شود.
@@ -6805,6 +6813,7 @@ def create_user_router(db, is_main_bot: bool = True, bot_manager=None) -> Router
                     "add_volume": add_volume, "add_days": add_days, "price": price,
                     "product_label": product_label, "product_id": product["id"], "user_limit": users or None,
                     "warning": renew_warning, "carry_volume": carry_volume, "carry_time": carry_time,
+                    "tier_discount_amount": tier_amount,
                 },
                 renew_full_discount_code_id=None, renew_full_discount_amount=0, renew_full_discount_label=None,
             )
@@ -6936,6 +6945,7 @@ def create_user_router(db, is_main_bot: bool = True, bot_manager=None) -> Router
             ctx["add_volume"], ctx["add_days"], ctx["price"], ctx["product_label"], state, edit_fn, send_fn, call.bot,
             user_limit=ctx["user_limit"], discount_code_id=discount_code_id, discount_amount=discount_amount,
             carry_volume=ctx.get("carry_volume"), carry_time=ctx.get("carry_time"),
+            tier_discount_amount=ctx.get("tier_discount_amount", 0),
         )
 
     @router.callback_query(F.data == "pay_card2card", RenewalFlow.waiting_receipt)
