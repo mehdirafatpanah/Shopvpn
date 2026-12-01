@@ -4580,20 +4580,30 @@ async def api_admin_custom_config_dsub_regen(custom_config_id: int, admin=Depend
 
 
 # ------------------------------------------------------------- bulk operations --
-# عملیات گروهی: مدیر یک محصول «اتصال مستقیم» و تعداد را انتخاب می‌کند؛ همان تعداد
-# سرویس واقعی روی پنل/نود ساخته می‌شود و لینک‌های ساب برای کپی یکجا برمی‌گردد.
-# ساخت در پس‌زمینه و دسته‌ای (هر دسته همه‌یا‌هیچ) انجام می‌شود تا درخواست HTTP
-# تایم‌اوت نشود و پیشرفت زنده قابل نمایش باشد.
 BULK_MAX_QUANTITY = 500
 BULK_BATCH_SIZE = 10
-BULK_JOBS_KEEP = 30
-_bulk_jobs: dict = {}
+BULK_ACTION_CONCURRENCY = 3
+BULK_LIST_LIMIT = 100
+BULK_ACTIONS = ("enable", "disable", "extend", "delete", "regen")
+_bulk_running: set = set()
+_bulk_actions: dict = {}
 
 
 class BulkProvisionBody(BaseModel):
     product_id: int
     quantity: int
     user_id: Optional[int] = None
+
+
+class BulkActionBody(BaseModel):
+    action: str
+    volume_gb: float = 0
+    days: int = 0
+    item_ids: Optional[List[int]] = None
+
+
+class BulkLabelBody(BaseModel):
+    label: str = ""
 
 
 def _bulk_direct_product_or_400(tdb, product_id: int):
@@ -4605,32 +4615,85 @@ def _bulk_direct_product_or_400(tdb, product_id: int):
     return product
 
 
-def _bulk_public_job(job: dict, with_links: bool = True) -> dict:
-    out = {k: v for k, v in job.items() if k not in ("links", "items")}
-    out["links"] = list(job["links"]) if with_links else None
-    out["link_count"] = len(job["links"])
+def _bulk_batch_or_404(tdb, slug: str, batch_id: int):
+    batch = tdb.bulk_batch_get(batch_id)
+    if not batch:
+        raise HTTPException(404, tr("عملیات یافت نشد."))
+    if batch["status"] in ("queued", "running") and (slug, batch_id) not in _bulk_running:
+        tdb.bulk_batch_update(
+            batch_id, status="partial" if batch["done"] else "failed",
+            error=batch["error"] or "ساخت با ری‌استارت سرور قطع شد؛ سرویس‌های ساخته‌شده تا اینجا حفظ شده‌اند.",
+            finished_at=int(time.time()))
+        batch = tdb.bulk_batch_get(batch_id)
+    return batch
+
+
+def _bulk_public_batch(batch, counts: Optional[dict] = None) -> dict:
+    counts = counts or {}
+    return {
+        "id": batch["id"], "product_id": batch["product_id"], "product_name": batch["product_name"],
+        "owner_id": batch["owner_id"], "label": batch["label"] or "", "total": batch["total"],
+        "done": batch["done"], "status": batch["status"], "error": batch["error"],
+        "created_at": batch["created_at"], "finished_at": batch["finished_at"],
+        "admin": batch["admin_username"], "items": counts.get("n", batch["done"]),
+        "enabled_count": counts.get("active", 0), "gone_count": counts.get("gone", 0),
+    }
+
+
+def _bulk_row_link(tdb, row) -> str:
+    import dedicated_sub
+    if row["cc_id"]:
+        try:
+            return dedicated_sub.display_link(tdb, row["cc_id"], row["subscription_url"]) or row["saved_link"] or ""
+        except Exception:
+            return row["subscription_url"] or row["saved_link"] or ""
+    return row["saved_link"] or ""
+
+
+def _bulk_batch_detail(tdb, batch) -> dict:
+    out = _bulk_public_batch(batch)
+    items, links, usernames = [], [], []
+    for r in tdb.bulk_batch_items(batch["id"]):
+        gone = bool(r["custom_config_id"]) and not r["cc_id"]
+        name = (r["display_name"] or r["cc_username"] or r["item_username"] or "") if not gone else (r["item_username"] or "")
+        link = "" if gone else _bulk_row_link(tdb, r)
+        items.append({
+            "item_id": r["item_id"], "username": name, "link": link, "gone": gone,
+            "manageable": bool(r["cc_id"]),
+            "enabled": None if not r["cc_id"] else (r["enabled"] if r["enabled"] is not None else 1) == 1,
+            "expires_at": r["expires_at"], "volume_gb": r["volume_gb"], "duration_days": r["duration_days"],
+        })
+        if link:
+            links.append(link)
+            usernames.append(name)
+    out.update({"items_detail": items, "links": links, "usernames": usernames, "items": len(items),
+                "gone_count": sum(1 for i in items if i["gone"]),
+                "enabled_count": sum(1 for i in items if i["enabled"])})
     return out
 
 
-async def _bulk_run_job(tdb, job: dict, product, owner_id: int, admin: dict):
+async def _bulk_run_job(tdb, slug: str, batch_id: int, product, owner_id: int, total: int, admin: dict, remaining: Optional[int] = None):
     import dedicated_sub
     from direct_panel_provision import provision_direct, ProvisionError as _ProvErr
-    job["status"] = "running"
-    remaining = job["total"]
+    key = (slug, batch_id)
+    _bulk_running.add(key)
+    error = None
     try:
+        await asyncio.to_thread(tdb.bulk_batch_update, batch_id, status="running", error=None, finished_at=None)
+        remaining = total if remaining is None else remaining
         while remaining > 0:
-            batch = min(BULK_BATCH_SIZE, remaining)
+            size = min(BULK_BATCH_SIZE, remaining)
             try:
-                items = await provision_direct(tdb, product, batch, user_id=owner_id, order_id=None)
+                built = await provision_direct(tdb, product, size, user_id=owner_id, order_id=None)
             except (_ProvErr, DirectProvisionError) as e:
-                job["error"] = str(e)
+                error = str(e)
                 break
-            except Exception as e:  # هرگز اجازه نده job برای همیشه در حالت running بماند
+            except Exception as e:
                 logger.exception("bulk provision batch failed (product=%s)", product["id"])
-                job["error"] = f"خطای غیرمنتظره: {e}"
+                error = f"خطای غیرمنتظره: {e}"
                 break
-            for item in items:
-                link = None
+            rows = []
+            for item in built:
                 cc_id = item.get("custom_config_id")
                 try:
                     if cc_id:
@@ -4639,21 +4702,28 @@ async def _bulk_run_job(tdb, job: dict, product, owner_id: int, admin: dict):
                         link = dedicated_sub.dedicated_link_for_upstream(tdb, item["subscription_url"])
                 except Exception:
                     link = item.get("subscription_url")
-                job["links"].append(link or item.get("subscription_url") or "")
-                job["usernames"].append(item.get("username") or "")
-            job["done"] += len(items)
-            remaining -= batch
+                rows.append({"custom_config_id": cc_id, "ssh_account_id": item.get("account_id"),
+                             "username": item.get("username") or "",
+                             "link": link or item.get("subscription_url") or ""})
+            await asyncio.to_thread(tdb.bulk_batch_add_items, batch_id, rows)
+            remaining -= size
+    except Exception as e:
+        logger.exception("bulk provision job crashed (batch=%s)", batch_id)
+        error = error or f"خطای غیرمنتظره: {e}"
     finally:
-        job["status"] = "done" if job["done"] >= job["total"] and not job.get("error") else (
-            "partial" if job["done"] else "failed")
-        job["finished_at"] = int(time.time())
+        _bulk_running.discard(key)
         try:
+            batch = await asyncio.to_thread(tdb.bulk_batch_get, batch_id)
+            done = batch["done"] if batch else 0
+            status = "done" if done >= total and not error else ("partial" if done else "failed")
+            await asyncio.to_thread(tdb.bulk_batch_update, batch_id, status=status, error=error,
+                                    finished_at=int(time.time()))
             await asyncio.to_thread(
                 tdb.log_admin_action, admin["id"], "bulk_provision",
-                f"ساخت گروهی «{product['name']}»: {job['done']}/{job['total']} سرویس برای کاربر {owner_id} "
+                f"ساخت گروهی «{product['name']}»: {done}/{total} سرویس برای کاربر {owner_id} "
                 f"(پنل وب - {admin['username']})", "product", product["id"])
         except Exception:
-            logger.exception("bulk provision: log_admin_action failed")
+            logger.exception("bulk provision: finalize failed (batch=%s)", batch_id)
 
 
 @app.get("/api/bulk/products")
@@ -4688,36 +4758,182 @@ async def api_bulk_provision(body: BulkProvisionBody, admin=Depends(require_perm
     if not 1 <= body.quantity <= BULK_MAX_QUANTITY:
         raise HTTPException(400, tr(f"تعداد باید بین ۱ تا {BULK_MAX_QUANTITY} باشد."))
     product = await asyncio.to_thread(_bulk_direct_product_or_400, tdb, body.product_id)
-    if any(j["status"] in ("queued", "running") and j["tenant"] == tenant.slug for j in _bulk_jobs.values()):
+    if any(k[0] == tenant.slug for k in _bulk_running):
         raise HTTPException(409, tr("یک عملیات گروهی هنوز در حال اجراست؛ تا پایانش صبر کن."))
     owner_id = int(body.user_id) if body.user_id else _tenant_owner_chat_id()
-    job = {
-        "id": secrets.token_hex(8), "tenant": tenant.slug, "product_id": product["id"],
-        "product_name": product["name"], "owner_id": owner_id, "total": body.quantity, "done": 0,
-        "status": "queued", "error": None, "links": [], "usernames": [],
-        "created_at": int(time.time()), "finished_at": None, "admin": admin["username"],
-    }
-    _bulk_jobs[job["id"]] = job
-    for old in sorted(_bulk_jobs.values(), key=lambda j: j["created_at"])[:-BULK_JOBS_KEEP]:
-        if old["status"] not in ("queued", "running"):
-            _bulk_jobs.pop(old["id"], None)
-    asyncio.create_task(_bulk_run_job(tdb, job, product, owner_id, admin))
-    return _bulk_public_job(job)
+    batch_id = await asyncio.to_thread(
+        tdb.bulk_batch_create, admin["username"], product["id"], product["name"], owner_id, body.quantity)
+    _bulk_running.add((tenant.slug, batch_id))
+    asyncio.create_task(_bulk_run_job(tdb, tenant.slug, batch_id, product, owner_id, body.quantity, admin))
+    batch = await asyncio.to_thread(tdb.bulk_batch_get, batch_id)
+    out = _bulk_public_batch(batch)
+    out.update({"links": [], "usernames": [], "items_detail": []})
+    return out
 
 
 @app.get("/api/bulk/jobs")
 async def api_bulk_jobs(admin=Depends(require_permission("catalog"))):
-    slug = _current_tenant.get().slug
-    jobs = sorted((j for j in _bulk_jobs.values() if j["tenant"] == slug), key=lambda j: -j["created_at"])
-    return [_bulk_public_job(j, with_links=False) for j in jobs]
+    tenant = _current_tenant.get()
+    tdb = tenant.db
+
+    def _load():
+        batches = [_bulk_batch_or_404(tdb, tenant.slug, b["id"]) for b in tdb.bulk_batch_list(BULK_LIST_LIMIT)]
+        counts = tdb.bulk_batch_item_counts()
+        return [_bulk_public_batch(b, counts.get(b["id"])) for b in batches]
+    return await asyncio.to_thread(_load)
 
 
 @app.get("/api/bulk/jobs/{job_id}")
-async def api_bulk_job(job_id: str, admin=Depends(require_permission("catalog"))):
-    job = _bulk_jobs.get(job_id)
-    if not job or job["tenant"] != _current_tenant.get().slug:
-        raise HTTPException(404, tr("عملیات یافت نشد (بعد از ری‌استارت سرور پاک می‌شود)."))
-    return _bulk_public_job(job)
+async def api_bulk_job(job_id: int, admin=Depends(require_permission("catalog"))):
+    tenant = _current_tenant.get()
+    tdb = tenant.db
+
+    def _load():
+        return _bulk_batch_detail(tdb, _bulk_batch_or_404(tdb, tenant.slug, job_id))
+    return await asyncio.to_thread(_load)
+
+
+@app.post("/api/bulk/jobs/{job_id}/resume")
+async def api_bulk_job_resume(job_id: int, admin=Depends(require_permission("catalog"))):
+    tenant = _current_tenant.get()
+    tdb = tenant.db
+    batch = await asyncio.to_thread(_bulk_batch_or_404, tdb, tenant.slug, job_id)
+    if batch["status"] not in ("partial", "failed"):
+        raise HTTPException(400, tr("فقط دسته‌ی ناقص یا ناموفق قابل ادامه است."))
+    remaining = int(batch["total"]) - int(batch["done"])
+    if remaining <= 0:
+        raise HTTPException(400, tr("همه‌ی سرویس‌های این دسته ساخته شده است."))
+    if any(k[0] == tenant.slug for k in _bulk_running):
+        raise HTTPException(409, tr("یک عملیات گروهی هنوز در حال اجراست؛ تا پایانش صبر کن."))
+    product = await asyncio.to_thread(_bulk_direct_product_or_400, tdb, batch["product_id"])
+    _bulk_running.add((tenant.slug, job_id))
+    asyncio.create_task(_bulk_run_job(tdb, tenant.slug, job_id, product, batch["owner_id"], batch["total"],
+                                      admin, remaining=remaining))
+    fresh = await asyncio.to_thread(tdb.bulk_batch_get, job_id)
+    return _bulk_public_batch(fresh)
+
+
+@app.put("/api/bulk/jobs/{job_id}/label")
+async def api_bulk_job_label(job_id: int, body: BulkLabelBody, admin=Depends(require_permission("catalog"))):
+    tenant = _current_tenant.get()
+    tdb = tenant.db
+    await asyncio.to_thread(_bulk_batch_or_404, tdb, tenant.slug, job_id)
+    label = (body.label or "").strip()[:60]
+    await asyncio.to_thread(tdb.bulk_batch_update, job_id, label=label)
+    return {"ok": True, "label": label}
+
+
+@app.delete("/api/bulk/jobs/{job_id}")
+async def api_bulk_job_delete_record(job_id: int, admin=Depends(require_permission("catalog"))):
+    tenant = _current_tenant.get()
+    tdb = tenant.db
+    await asyncio.to_thread(_bulk_batch_or_404, tdb, tenant.slug, job_id)
+    if (tenant.slug, job_id) in _bulk_running or _bulk_actions.get((tenant.slug, job_id), {}).get("state") == "running":
+        raise HTTPException(409, tr("این عملیات هنوز در حال اجراست."))
+    await asyncio.to_thread(tdb.bulk_batch_delete, job_id)
+    _bulk_actions.pop((tenant.slug, job_id), None)
+    return {"ok": True}
+
+
+async def _bulk_set_enabled(tdb, row, enabled: bool, admin: dict):
+    current = (row["enabled"] if row["enabled"] is not None else 1) == 1
+    if current == enabled:
+        return
+    server = (await asyncio.to_thread(tdb.get_panel_server, row["panel_server_id"])) if row["panel_server_id"] else None
+    if not server or not server["is_active"]:
+        raise HTTPException(409, tr("سرور پنل مربوط به این سرویس یافت نشد یا غیرفعال است."))
+    try:
+        await get_provider(server).set_enabled(row["cc_username"], enabled)
+    except PanelError as e:
+        raise HTTPException(502, str(e))
+    await asyncio.to_thread(tdb.set_custom_config_enabled, row["cc_id"], row["user_id"], enabled)
+    await asyncio.to_thread(tdb.add_custom_config_history, row["cc_id"], "toggle",
+                            f"{'فعال شد' if enabled else 'غیرفعال شد'} (عملیات گروهی - پنل وب - {admin['username']})")
+
+
+async def _bulk_run_action(tdb, slug: str, batch_id: int, body: BulkActionBody, rows: list, admin: dict):
+    key = (slug, batch_id)
+    state = _bulk_actions[key]
+    sem = asyncio.Semaphore(BULK_ACTION_CONCURRENCY)
+
+    async def one(row):
+        name = row["display_name"] or row["cc_username"] or row["item_username"]
+        async with sem:
+            try:
+                if body.action == "enable":
+                    await _bulk_set_enabled(tdb, row, True, admin)
+                elif body.action == "disable":
+                    await _bulk_set_enabled(tdb, row, False, admin)
+                elif body.action == "extend":
+                    await _admin_adjust_custom_config(
+                        row["cc_id"], AdminSvcAdjustBody(volume_gb=body.volume_gb, days=body.days), admin, +1)
+                elif body.action == "regen":
+                    await api_admin_custom_config_dsub_regen(row["cc_id"], admin)
+                elif body.action == "delete":
+                    await api_admin_custom_config_delete(row["cc_id"], admin)
+                    await asyncio.to_thread(tdb.bulk_batch_remove_item, batch_id, row["item_id"])
+                state["ok"] += 1
+            except HTTPException as e:
+                state["failed"].append(f"{name}: {e.detail}")
+            except Exception as e:
+                logger.exception("bulk action %s failed (cc=%s)", body.action, row["cc_id"])
+                state["failed"].append(f"{name}: {e}")
+            finally:
+                state["done"] += 1
+
+    try:
+        await asyncio.gather(*(one(r) for r in rows))
+    finally:
+        state["state"] = "finished"
+        state["finished_at"] = int(time.time())
+        try:
+            await asyncio.to_thread(
+                tdb.log_admin_action, admin["id"], f"bulk_batch_{body.action}",
+                f"عملیات گروهی #{batch_id} ({body.action}): {state['ok']}/{state['total']} موفق (پنل وب - {admin['username']})",
+                "product", None)
+        except Exception:
+            logger.exception("bulk action: log_admin_action failed")
+
+
+@app.post("/api/bulk/jobs/{job_id}/action")
+async def api_bulk_job_action(job_id: int, body: BulkActionBody,
+                              admin=Depends(require_permission("catalog")),
+                              _users=Depends(require_permission("users"))):
+    tenant = _current_tenant.get()
+    tdb = tenant.db
+    key = (tenant.slug, job_id)
+    await asyncio.to_thread(_bulk_batch_or_404, tdb, tenant.slug, job_id)
+    if body.action not in BULK_ACTIONS:
+        raise HTTPException(400, tr("عملیات نامعتبر است."))
+    if key in _bulk_running:
+        raise HTTPException(409, tr("ساخت این دسته هنوز تمام نشده است."))
+    if _bulk_actions.get(key, {}).get("state") == "running":
+        raise HTTPException(409, tr("یک عملیات روی این دسته در حال اجراست."))
+    if body.action == "extend":
+        vol, days = float(body.volume_gb or 0), int(body.days or 0)
+        if vol < 0 or days < 0 or (vol == 0 and days == 0):
+            raise HTTPException(400, tr("حجم یا روز را به‌صورت عدد مثبت وارد کنید."))
+        if vol > 100000 or days > 3650:
+            raise HTTPException(400, tr("مقدار واردشده بیش از حد مجاز است."))
+    if body.action == "regen":
+        import dedicated_sub
+        if not dedicated_sub.is_enabled(db):
+            raise HTTPException(409, tr("ساب اختصاصی روشن نیست."))
+    wanted = set(body.item_ids) if body.item_ids else None
+    all_rows = await asyncio.to_thread(tdb.bulk_batch_items, job_id)
+    rows = [r for r in all_rows if r["cc_id"] and (wanted is None or r["item_id"] in wanted)]
+    if not rows:
+        raise HTTPException(400, tr("سرویس قابل مدیریتی در این انتخاب وجود ندارد."))
+    _bulk_actions[key] = {"state": "running", "action": body.action, "total": len(rows), "done": 0, "ok": 0,
+                          "failed": [], "started_at": int(time.time()), "finished_at": None,
+                          "skipped": len(all_rows) - len(rows) if wanted is None else 0}
+    asyncio.create_task(_bulk_run_action(tdb, tenant.slug, job_id, body, rows, admin))
+    return _bulk_actions[key]
+
+
+@app.get("/api/bulk/jobs/{job_id}/action-status")
+async def api_bulk_job_action_status(job_id: int, admin=Depends(require_permission("catalog"))):
+    return _bulk_actions.get((_current_tenant.get().slug, job_id)) or {"state": "idle"}
 
 
 # ------------------------------------------------------- reseller self-service --
@@ -8406,12 +8622,13 @@ async def _finalize_no_bot_reseller_request_web(req, request: Request = None):
     interface_label = " و ".join(interface_bits) if interface_bits else "بدون رابط (فقط اعتبار/موجودی)"
     note = ""
     if req["bot_choice"] == "inline_link":
-        (await asyncio.to_thread(db.enable_inline_reseller, owner_id))
+        req_percent = req["commission_percent"] if "commission_percent" in req.keys() else None
+        (await asyncio.to_thread(db.enable_inline_reseller, owner_id, int(req_percent) if req_percent else None))
         me = await tg_get_me(bot_token)
         username = (me or {}).get("username")
         if username:
             ref_link = f"https://t.me/{username}?start=resref_{owner_id}"
-            percent = (await asyncio.to_thread(db.get_setting, "reseller_inline_commission_percent", "10"))
+            percent = (await asyncio.to_thread(db.get_inline_reseller_stats, owner_id))["percent"]
             note = (
                 f"\n\n🔗 لینک اختصاصی فروش شما داخل همین بات:\n{ref_link}\n\n"
                 f"هر مشتری که با این لینک وارد شود و از شما خرید کند، {percent}٪ از مبلغ هر خرید "
