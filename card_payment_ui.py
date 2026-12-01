@@ -129,3 +129,39 @@ def build_text(cfg: dict, intro_lines, card_number, holder, bank, amount_toman: 
         else:
             text += "👆 عدد بالا را لمس کن تا کپی شود، واریز کن و عکس رسید را همین‌جا بفرست."
     return text
+
+
+def build_rich_html(cfg: dict, intro_lines, card_number, holder, bank, amount_toman: int,
+                    auto: bool = False, timeout_minutes: int = 15) -> str:
+    """نسخه‌ی پیام ریچ فاکتور کارت‌به‌کارت: جدول واریز، بلوک کد برای کارت و مبلغ و دستور پرداخت."""
+    import html as _html
+    from rich_markdown import markdown_to_rich_html
+
+    def e(v):
+        return _html.escape(str(v), quote=False)
+
+    amount_toman = int(amount_toman)
+    parts = []
+    if intro_lines:
+        parts.append(markdown_to_rich_html("\n".join(intro_lines)))
+    rows = []
+    if bank and cfg.get("show_bank", True):
+        rows.append(("🏦 بانک", e(bank)))
+    if holder:
+        rows.append(("👤 به نام", e(holder)))
+    rows.append(("💰 مبلغ (تومان)", f"<code>{amount_toman}</code> ({amount_toman:,})"))
+    rows.append(("💰 مبلغ (ریال)", f"<code>{amount_toman * 10}</code> ({amount_toman * 10:,})"))
+    table = "".join(f"<tr><td>{k}</td><td>{v}</td></tr>" for k, v in rows)
+    parts.append("<h2>💳 " + ("مبلغ دقیق واریز" if auto else "اطلاعات واریز") + "</h2>")
+    parts.append(f"<table><tr><th>مشخصه</th><th>مقدار</th></tr>{table}</table>")
+    parts.append("<p>💳 <b>شماره کارت</b></p><pre>" + e(format_card(card_number, bool(cfg.get("copy_buttons")))) + "</pre>")
+    if auto:
+        parts.append(
+            "<p>⚠️ دقیقاً همین مبلغ را (به واحد اپ بانکت) واریز کن.</p>"
+            "<p>✅ بعد از دریافت پیامک بانک، پرداخت خودکار تایید و تحویل می‌شود؛ نیازی به رسید نیست.</p>"
+            f"<p>⏳ اعتبار مبلغ: <b>{int(timeout_minutes)} دقیقه</b></p>")
+    elif cfg.get("copy_buttons"):
+        parts.append("<p>👇 با دکمه‌های زیر کپی کن، واریز کن و عکس رسید را همین‌جا بفرست.</p>")
+    else:
+        parts.append("<p>👆 عدد بالا را لمس کن تا کپی شود، واریز کن و عکس رسید را همین‌جا بفرست.</p>")
+    return "".join(parts)

@@ -509,6 +509,10 @@ def products_kb(db, products, category_id, children=None) -> InlineKeyboardMarku
             rows.append([btn, price_btn])
         else:
             rows.append([price_btn, btn])
+    import plan_compare
+    compare_row = plan_compare.compare_button(db, category_id, len(products))
+    if compare_row:
+        rows.append(compare_row)
     back_text = db.get_setting("btn_buy_back_text", "⬅️ بازگشت به دسته‌بندی‌ها")
     rows.append([_styled_inline(db, back_text, _category_back_cb(db, category_id), "btn_buy_back_style")])
     return InlineKeyboardMarkup(inline_keyboard=rows)

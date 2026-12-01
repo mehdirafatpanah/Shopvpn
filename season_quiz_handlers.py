@@ -14,6 +14,7 @@ from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
 import daily_quiz
+import rich_message
 import seasons
 from i18n import tr
 
@@ -97,12 +98,50 @@ async def season_user_view(db, user_id: int):
     return tr("\n".join(lines)), _kb([_btn("🔄 به‌روزرسانی", "season_view")], badges_row)
 
 
+async def season_user_rich_view(db, user_id: int):
+    """نسخه‌ی ریچ صفحه‌ی فصل: جدول رتبه‌بندی و جوایز در بخش جمع‌شونده؛ اگر قابلیت خاموش باشد None."""
+    if not seasons.enabled(db):
+        return None
+    season = await asyncio.to_thread(db.season_get_active)
+    badges_row = [_btn("🏅 نشان‌های من", "season_badges")]
+    if not season:
+        return f"<h2>{tr('🏆 فصل رقابتی')}</h2><p>{tr('فصل تازه به‌زودی شروع می‌شود؛ منتظر باش!')}</p>", _kb(badges_row)
+    standings = await asyncio.to_thread(db.season_standings, season["id"], 10)
+    mine = await asyncio.to_thread(db.season_user_stats, season["id"], user_id)
+    out = [f"<h2>🏆 {html.escape(season['title'])}</h2>",
+           f"<p>⏳ {tr('پایان فصل')}: {seasons.fmt_local(season['ends_at'])}</p>",
+           f"<p>{tr('هر دعوت جدید')} {season['invite_points']} {tr('امتیاز، و اگر دعوت‌شده خرید کند')} "
+           f"{season['purchase_points']} {tr('امتیاز اضافه.')}</p>"]
+    if mine["rank"]:
+        out.append(f"<p>📊 {tr('امتیاز تو')}: <b>{mine['score']}</b> ({tr('دعوت')}: {mine['invites']}، "
+                   f"{tr('خرید')}: {mine['buyers']}) | {tr('رتبه‌ی تو')}: <b>{mine['rank']}</b></p>")
+    else:
+        out.append(f"<p>📊 {tr('هنوز امتیازی نداری؛ لینک دعوتت را با دوستانت به اشتراک بگذار.')}</p>")
+    if standings:
+        rows = "".join(
+            f"<tr><td>{_MEDALS.get(i, i)}</td>"
+            f"<td>{seasons.mask_name(r['first_name'], r['username'], r['user_id'])}"
+            f"{' 👈' if r['user_id'] == user_id else ''}</td><td>{r['score']}</td></tr>"
+            for i, r in enumerate(standings, start=1))
+        out.append(f"<h3>🔝 {tr('جدول برترین‌ها')}</h3><table><tr><th>{tr('رتبه')}</th><th>{tr('نام')}</th>"
+                   f"<th>{tr('امتیاز')}</th></tr>{rows}</table>")
+    else:
+        out.append(f"<p>{tr('هنوز کسی امتیازی نگرفته؛ اولین نفر باش!')}</p>")
+    prizes = "<br>".join(seasons.prize_lines(seasons.prizes_snapshot(db), db))
+    out.append(f"<details><summary>🎁 {tr('جوایز')}</summary><p>{tr(prizes)}</p></details>")
+    return "".join(out), _kb([_btn("🔄 به‌روزرسانی", "season_view")], badges_row)
+
+
 async def show_season_for_message(db, message: Message):
     """نمایش صفحه‌ی فصل از دیپ‌لینک /start season."""
     view = await season_user_view(db, message.from_user.id)
     if view is None:
         await message.answer(tr("فصل رقابتی در حال حاضر فعال نیست."))
         return
+    if rich_message.rich_allowed(db, message.chat.id):
+        rich = await season_user_rich_view(db, message.from_user.id)
+        if rich and await rich_message.try_send_rich(message.bot, db, message.chat.id, rich[0], rich[1]) is not None:
+            return
     await message.answer(view[0], reply_markup=view[1])
 
 
@@ -123,6 +162,15 @@ def create_season_quiz_router(db, is_main_bot: bool = True) -> Router:
         if view is None:
             await call.answer(tr("فصل رقابتی در حال حاضر فعال نیست."), show_alert=True)
             return
+        if rich_message.rich_allowed(db, call.message.chat.id):
+            rich = await season_user_rich_view(db, call.from_user.id)
+            if rich and await rich_message.try_send_rich(call.bot, db, call.message.chat.id, rich[0], rich[1]) is not None:
+                try:
+                    await call.message.delete()
+                except Exception:
+                    pass
+                await call.answer()
+                return
         await _edit(call, view[0], view[1])
         await call.answer()
 

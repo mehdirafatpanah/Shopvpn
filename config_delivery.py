@@ -35,8 +35,9 @@ logger = logging.getLogger(__name__)
 import dedicated_sub
 import delivery_extras
 import delivery_styles
+import rich_message
 from aiogram import Bot
-from aiogram.types import BufferedInputFile
+from aiogram.types import BufferedInputFile, CopyTextButton, InlineKeyboardButton, InlineKeyboardMarkup
 
 import config
 from jalali import to_jalali_str
@@ -637,7 +638,8 @@ def build_delivery_message(svc: dict, idx: int, total: int, sub_link_on: bool,
 
 
 async def prepare_delivery(link: str, product_name: str, idx: int, total: int,
-                           db=None, user_tg_id: int = None, header_text=None, panel_type: str = ""):
+                           db=None, user_tg_id: int = None, header_text=None, panel_type: str = "",
+                           rich_out: dict = None):
     """مرحله‌ی مشترک بین بات (aiogram) و پنل وب: جمع‌آوری مشخصات و ساخت کپشن/پیام‌های اضافه."""
     sub_link_on, individual_on = _delivery_flags(db)
     if db is not None and user_tg_id is not None:
@@ -684,6 +686,12 @@ async def prepare_delivery(link: str, product_name: str, idx: int, total: int,
             style = await asyncio.to_thread(db.get_setting, delivery_styles.STYLE_SETTING_KEY, delivery_styles.STYLE_DEFAULT)
             if delivery_styles.normalize_style(style) != delivery_styles.STYLE_DEFAULT:
                 username, user_limit = await asyncio.to_thread(_service_identity, db, link, svc)
+                if delivery_styles.normalize_style(style) == "rich":
+                    if rich_out is not None:
+                        rich_out["html"] = delivery_styles.render_rich(
+                            svc, idx, total, sub_link_on, individual_on, alternates, L, header_text,
+                            product_name=product_name, username=username, user_limit=user_limit)
+                        rich_out["sub_url"] = svc.get("sub_url") if svc.get("is_sub") else ""
                 rendered = delivery_styles.render_style(
                     style, svc, idx, total, sub_link_on, individual_on, alternates, L, header_text,
                     product_name=product_name, username=username, user_limit=user_limit)
@@ -939,7 +947,36 @@ async def deliver_config_to_user(
         await _send_product_extras(bot, user_tg_id, db, order_id, product_name)
 
     for idx, link in enumerate(links, start=1):
-        caption, extras = await prepare_delivery(link, product_name, idx, total, db=db, user_tg_id=user_tg_id, header_text=header_text, panel_type=delivery_panel_type)
+        rich_out = {} if (db is not None and rich_message.rich_allowed(db, user_tg_id)) else None
+        caption, extras = await prepare_delivery(link, product_name, idx, total, db=db, user_tg_id=user_tg_id, header_text=header_text, panel_type=delivery_panel_type, rich_out=rich_out)
+
+        if rich_out and rich_out.get("html"):
+            qr_only = await qr_bytes_with_fallback(link, db)
+            if qr_only:
+                try:
+                    await bot.send_photo(user_tg_id, BufferedInputFile(qr_only, filename="config_qr.png"))
+                except Exception:
+                    logger.warning("ارسال QR پیش از پیام ریچ ناموفق بود.", exc_info=True)
+            markup = None
+            sub_url = rich_out.get("sub_url") or ""
+            if sub_url and len(sub_url) <= 256:
+                markup = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(
+                    text=localized("📋 کپی لینک اشتراک", db, user_tg_id), copy_text=CopyTextButton(text=sub_url))]])
+            fallback = caption + "".join("\n\n" + e for e in extras)
+            if len(fallback) > 4000:
+                fallback = caption
+            else:
+                extras = []
+            try:
+                await rich_message.send_rich(bot, db, user_tg_id, html=rich_out["html"], fallback_html=fallback,
+                                             reply_markup=markup, plain_button=True)
+            except Exception:
+                logger.warning("ارسال پیام تحویل ریچ و نسخه‌ی کلاسیک آن ناموفق بود.", exc_info=True)
+            for extra in extras:
+                await _send_html(bot, user_tg_id, extra)
+            if db is not None:
+                await _send_vpn_files(bot, user_tg_id, link, db)
+            continue
 
         # QR هیچ‌وقت به‌خاطر کپشن قالب (HTML نامعتبر/بلند) از دست نمی‌رود: اگر تلگرام کپشن را نپذیرد،
         # عکس بدون کپشن فرستاده می‌شود و متن قالب جداگانه (با fallback متن ساده) می‌آید.

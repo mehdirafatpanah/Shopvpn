@@ -11,6 +11,7 @@ import asyncio
 import html
 import logging
 
+import rich_message
 import tutorial_hub
 
 _log = logging.getLogger("tutorial")
@@ -30,11 +31,41 @@ async def send_device_steps(bot, chat_id: int, db, device_id: int) -> bool:
     header = ""
     if device:
         header = f"{html.escape(device['emoji'] or '📚')} <b>{html.escape(device['name'] or '')}</b>"
+    use_rich = rich_message.rich_allowed(db, chat_id)
+    pending = []
+
+    async def flush_pending(with_header: bool) -> None:
+        if not pending:
+            return
+        group, pending[:] = list(pending), []
+        sent = False
+        if len(group) > 1:
+            items = "".join(f"<li><b>{i + 1}.</b> {(s['text'] or '').replace(chr(10), '<br>')}</li>" for i, s in group)
+            title = f"<h2>{header}</h2>" if with_header and header else ""
+            sent = await rich_message.try_send_rich(bot, db, chat_id, f"{title}<ul>{items}</ul>")
+        if sent:
+            return
+        for index, s in group:
+            lead = header if (with_header and index == 0) else ""
+            text = f"{lead}\n\n{s['text']}".strip() if lead else s["text"]
+            if lead and len(text) > _TEXT_LIMIT:
+                await bot.send_message(chat_id, lead)
+                text = s["text"]
+            try:
+                await bot.send_message(chat_id, text)
+            except Exception:
+                _log.exception("ارسال مرحله #%s آموزش #%s ناموفق بود.", s["id"], device_id)
+
     for index, s in enumerate(steps):
         body = s["text"] or ""
         lead = header if index == 0 else ""
+        has_media = s["video_file_id"] or s["photo_file_id"] or s["document_file_id"]
+        if use_rich and not has_media and body:
+            pending.append((index, s))
+            continue
+        await flush_pending(with_header=bool(pending) and pending[0][0] == 0)
         try:
-            if s["video_file_id"] or s["photo_file_id"] or s["document_file_id"]:
+            if has_media:
                 caption = f"{lead}\n\n{body}".strip() if lead else body
                 if lead and len(caption) > _CAPTION_LIMIT:
                     await bot.send_message(chat_id, lead)
@@ -55,6 +86,7 @@ async def send_device_steps(bot, chat_id: int, db, device_id: int) -> bool:
                 await bot.send_message(chat_id, text)
         except Exception:
             _log.exception("ارسال مرحله #%s آموزش #%s ناموفق بود.", s["id"], device_id)
+    await flush_pending(with_header=bool(pending) and pending[0][0] == 0)
     return True
 
 

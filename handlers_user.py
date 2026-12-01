@@ -46,6 +46,8 @@ import phone_gate
 import ai_media
 import category_media
 from draft_stream import DraftStreamer
+import rich_markdown
+import rich_message
 import account_link
 import web_auth
 import receipt_ai_check
@@ -446,6 +448,9 @@ def create_user_router(db, is_main_bot: bool = True, bot_manager=None) -> Router
             cfg, intro_lines, card_number, card_holder, bank_name, int(final_price), auto=False,
         )
         markup = _card_pay_markup(cfg, card_number, card_holder, int(final_price), back_cb=back_cb)
+        rich_html = card_payment_ui.build_rich_html(
+            cfg, intro_lines, card_number, card_holder, bank_name, int(final_price), auto=False,
+        ) if rich_message.rich_allowed(db, _uid) else None
         if _card.get("photo_file_id"):
             try:
                 _photo_msg = await target.answer_photo(
@@ -454,9 +459,15 @@ def create_user_router(db, is_main_bot: bool = True, bot_manager=None) -> Router
                 await _schedule_card_msg_autodelete(_photo_msg.chat.id, _photo_msg.message_id)
             except Exception:
                 logger.warning("ارسال تصویر کارت‌به‌کارت ناموفق بود.", exc_info=True)
-        sent = await target.answer(
-            text, parse_mode="Markdown", reply_markup=markup, protect_content=bool(cfg["protect"]) or None,
-        )
+        sent = None
+        if rich_html:
+            sent = await rich_message.try_send_rich(
+                target.bot, db, target.chat.id, rich_html, reply_markup=markup,
+                protect_content=bool(cfg["protect"]) or None)
+        if sent is None:
+            sent = await target.answer(
+                text, parse_mode="Markdown", reply_markup=markup, protect_content=bool(cfg["protect"]) or None,
+            )
         await _schedule_card_msg_autodelete(sent.chat.id, sent.message_id)
 
     async def _send_card_auto_details(target, intro_lines: list, kind: str, ref_id: int,
@@ -502,9 +513,18 @@ def create_user_router(db, is_main_bot: bool = True, bot_manager=None) -> Router
             cfg, invoice["card_number"], invoice["card_holder"], int(invoice["amount_toman"]),
             extra_rows=[status_row], back_cb=back_cb,
         )
-        sent = await target.answer(
-            text, parse_mode="Markdown", reply_markup=markup, protect_content=bool(cfg["protect"]) or None,
-        )
+        sent = None
+        if rich_message.rich_allowed(db, target.chat.id):
+            sent = await rich_message.try_send_rich(
+                target.bot, db, target.chat.id,
+                card_payment_ui.build_rich_html(
+                    cfg, intro_lines, invoice["card_number"], invoice["card_holder"], invoice.get("bank_name"),
+                    int(invoice["amount_toman"]), auto=True, timeout_minutes=timeout_minutes),
+                reply_markup=markup, protect_content=bool(cfg["protect"]) or None)
+        if sent is None:
+            sent = await target.answer(
+                text, parse_mode="Markdown", reply_markup=markup, protect_content=bool(cfg["protect"]) or None,
+            )
         await _schedule_card_msg_autodelete(sent.chat.id, sent.message_id)
 
     async def _start_customgw_payment(target_message, state: FSMContext, phone_state,
@@ -9646,7 +9666,12 @@ def create_user_router(db, is_main_bot: bool = True, bot_manager=None) -> Router
             )
             return
 
-        await message.answer(result["reply"], reply_markup=kb.ai_chat_kb())
+        if rich_message.rich_allowed(db, message.chat.id):
+            await rich_message.send_rich(
+                bot, db, message.chat.id, html=rich_markdown.markdown_to_rich_html(result["reply"]),
+                fallback_html=result["reply"], reply_markup=kb.ai_chat_kb())
+        else:
+            await message.answer(result["reply"], reply_markup=kb.ai_chat_kb())
 
         # اگر دستیار تشخیص داد کاربر می‌خواهد محصولی بخرد، همان کارت خرید
         # واقعی (قیمت زنده + اعمال خودکار کیف پول + دکمه‌های واقعی پرداخت) را

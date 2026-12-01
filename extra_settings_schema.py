@@ -26,6 +26,7 @@ miniapp/server.py) از همین فایل می‌خوانند/می‌نویسن�
 from typing import Any, Dict, List, Optional
 
 import delivery_styles
+import rich_modes
 
 SECRET_MASK = "••••••••"
 
@@ -215,6 +216,9 @@ EXTRA_SETTINGS_GROUPS: List[Dict[str, Any]] = [
             _b("deliver_sub_link_enabled", "ارسال لینک اشتراک (Subscription)", "1"),
             _b("deliver_individual_configs_enabled", "ارسال کانفیگ‌های تکی", "1"),
             _b("deliver_vpn_files_enabled", "ارسال فایل WireGuard/OpenVPN هنگام تحویل (نودها و پنل‌هایی مثل W-UI)", "1"),
+            _sel("rich_messages_mode", "پیام‌های ریچ تلگرام (جدول و بخش جمع‌شونده)",
+                 [list(o) for o in rich_modes.MODE_OPTIONS], rich_modes.MODE_DEFAULT,
+                 "فقط برای سبک «پیام ریچ» اعمال می‌شود. اگر پیام ریچ رد شود، نسخه‌ی کلاسیک ارسال می‌شود."),
             _sel("delivery_style", "سبک پیام تحویل کانفیگ",
                  [list(o) for o in delivery_styles.STYLE_OPTIONS], delivery_styles.STYLE_DEFAULT,
                  "فقط وقتی «قالب پیام تحویل بر اساس نوع پنل» برای آن پنل سفارشی نشده باشد اعمال می‌شود."),

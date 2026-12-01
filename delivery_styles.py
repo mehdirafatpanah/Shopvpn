@@ -18,6 +18,7 @@ STYLE_OPTIONS = [
     ("usage", "📊 نوار مصرف"),
     ("detailed", "📋 کامل و دسته‌بندی‌شده"),
     ("link_only", "🔗 فقط لینک اتصال"),
+    ("rich", "✨ پیام ریچ تلگرام (جدول و بخش جمع‌شونده)"),
 ]
 STYLE_KEYS = tuple(key for key, _ in STYLE_OPTIONS)
 STYLE_LABELS = dict(STYLE_OPTIONS)
@@ -302,3 +303,46 @@ def render_style(style: str, svc: dict, idx: int, total: int, sub_link_on: bool,
     ctx = _Ctx(svc, idx, total, sub_link_on, individual_on, alternates, L,
                header_text, product_name, username, user_limit)
     return builder(ctx)
+
+
+def render_rich(svc: dict, idx: int, total: int, sub_link_on: bool, individual_on: bool,
+                alternates=None, L=None, header_text=None, product_name: str = "",
+                username: str = "", user_limit=None) -> str:
+    """HTML پیام ریچ: جدول مشخصات، لینک اشتراک در بلوک کد و کانفیگ‌های تکی در بخش جمع‌شونده."""
+    ctx = _Ctx(svc, idx, total, sub_link_on, individual_on, alternates, L,
+               header_text, product_name, username, user_limit)
+    L = ctx.L
+    percent = ctx.used_percent()
+    rows = [
+        ("👤 " + L("نام کاربری"), f"<code>{_h(ctx.username)}</code>" if ctx.username else None),
+        ("📦 " + L("نام سرویس"), _h(ctx.name()) if ctx.name() else None),
+        ("📡 " + L("پروتکل"), _h(svc.get("protocol")) if svc.get("protocol") else None),
+        ("🚦 " + L("وضعیت"), ctx.status()),
+        ("🔋 " + L("حجم"), ctx.volume_line() and _h(ctx.volume_line())),
+        ("📊 " + L("مصرف"), f"{percent}%" if percent is not None else None),
+        ("⏳ " + L("زمان باقی‌مانده"), _h(ctx.remaining_time()) if ctx.remaining_time() else None),
+        ("📅 " + L("تاریخ انقضا"), _h(ctx.expire_date()) if ctx.expire_date() else None),
+        ("🔌 " + L("حداکثر اتصال"), _h(ctx.connections()) if ctx.connections() else None),
+    ]
+    table = "".join(f"<tr><td>{k}</td><td>{v}</td></tr>" for k, v in rows if v)
+    parts = [f"<h2>✅ {ctx.title('سرویس شما آماده شد')}</h2>"]
+    if table:
+        parts.append(f"<table><tr><th>{_h(L('مشخصه'))}</th><th>{_h(L('مقدار'))}</th></tr>{table}</table>")
+    if svc.get("is_sub") and sub_link_on and svc.get("sub_url"):
+        urls = [svc["sub_url"]] + list(ctx.alternates)
+        parts.append(f"<p>🌐 <b>{_h(L('لینک اشتراک'))}</b></p>")
+        parts.append("<pre>" + _h("\n".join(urls)) + "</pre>")
+    if svc.get("is_sub"):
+        configs = list(svc.get("configs") or []) if individual_on else []
+    elif sub_link_on or individual_on:
+        configs = list(svc.get("configs") or [])
+    else:
+        configs = []
+    if configs:
+        body = "<pre>" + _h("\n\n".join(configs)) + "</pre>"
+        if len(configs) == 1:
+            parts.append(f"<p>💝 <b>{_h(L('کانفیگ'))}</b></p>{body}")
+        else:
+            parts.append(f"<details><summary>💝 {_h(L('کانفیگ‌های تکی'))} ({len(configs)})</summary>{body}</details>")
+    parts.append(f"<p>{_h(L(_HINT))}</p>")
+    return "".join(parts)

@@ -17,6 +17,8 @@ import time
 
 from aiogram import Bot, Dispatcher
 import widgets
+import plan_compare
+import rich_message
 from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ParseMode
 from aiogram.fsm.storage.memory import MemoryStorage
@@ -504,6 +506,8 @@ class BotManager:
         dp = widgets.WidgetDispatcher(storage=fsm_storage)
         dp.widget_hub = widgets.WidgetHub(db)
         dp.include_router(widgets.create_router(db))
+        dp.include_router(rich_message.create_router(db))
+        dp.include_router(plan_compare.create_router(db))
         async def _error_with_report(event: ErrorEvent, _bot=bot, _db=db) -> bool:
             if _is_stale_callback_error(event.exception):
                 logger.debug("callback_query منقضی‌شده نادیده گرفته شد.")

@@ -88,6 +88,26 @@ def _renew_instruction(label):
     return "برای تمدید، از «حساب کاربری ← سرویس‌ها و سفارش‌های من» همین سرویس را انتخاب و تمدید کنید."
 
 
+def _rich_reminder_html(title, rows, discount, instruction) -> str:
+    import html as _h
+
+    table = "".join(f"<tr><td>{_h.escape(k, quote=False)}</td><td>{_h.escape(str(v), quote=False)}</td></tr>" for k, v in rows)
+    out = f"<h2>{_h.escape(title, quote=False)}</h2><table><tr><th>مشخصه</th><th>مقدار</th></tr>{table}</table>"
+    if discount:
+        code, percent, hours = discount
+        out += (f"<p>🎁 کد تخفیف اختصاصی {int(percent)}٪ برای شما صادر شد (فقط تا {int(hours)} ساعت آینده معتبر است):</p>"
+                f"<pre>{_h.escape(str(code), quote=False)}</pre>")
+    return out + f"<p>{_h.escape(instruction, quote=False)}</p>"
+
+
+async def _send_reminder_message(bot, db, user_id, text, markup, rich_html=None):
+    if rich_html:
+        import rich_message
+        if await rich_message.try_send_rich(bot, db, user_id, rich_html, reply_markup=markup) is not None:
+            return
+    await send_telegram(bot, db, user_id, text, parse_mode="Markdown", reply_markup=markup)
+
+
 async def _send_single_reminder(bot, db, row, mark_fn, cache, kind="custom") -> bool:
     user_id = row["assigned_user_id"]
     if not user_id:
@@ -140,10 +160,12 @@ async def _send_single_reminder(bot, db, row, mark_fn, cache, kind="custom") -> 
     days_left = max(0, real_days_left)
 
     discount_line = ""
+    discount = None
     if settings["send_discount_code"]:
         code, discount_expires_at, percent, expiry_hours = await _db(
             db.generate_renewal_discount_code, user_id
         )
+        discount = (code, percent, expiry_hours)
         discount_line = (
             f"🎁 برای اینکه دچار قطعی نشوید، یک کد تخفیف اختصاصی {percent}٪ برایتان صادر شد:\n"
             f"🎟 کد تخفیف: `{code}`\n"
@@ -164,8 +186,13 @@ async def _send_single_reminder(bot, db, row, mark_fn, cache, kind="custom") -> 
         f"{_renew_instruction(renew_label)}"
     )
 
+    rich_html = _rich_reminder_html(
+        "⏰ یادآوری اتمام سرویس",
+        [("📦 سرویس", row["product_name"]), ("⌛ روز باقی‌مانده", f"{days_left} روز"),
+         ("📅 تاریخ انقضا", to_jalali_str(exp_dt))],
+        discount, _renew_instruction(renew_label))
     try:
-        await send_telegram(bot, db, user_id, text, parse_mode="Markdown", reply_markup=markup)
+        await _send_reminder_message(bot, db, user_id, text, markup, rich_html)
     except Exception:
         logger.warning("ارسال یادآوری تمدید به کاربر %s ناموفق بود.", user_id)
 
@@ -241,10 +268,12 @@ async def _send_single_volume_reminder(bot, db, row, mark_fn, cache, kind="custo
         return False
 
     discount_line = ""
+    discount = None
     if settings["send_discount_code"]:
         code, discount_expires_at, percent, expiry_hours = await _db(
             db.generate_volume_discount_code, user_id
         )
+        discount = (code, percent, expiry_hours)
         discount_line = (
             f"🎁 برای اینکه دچار قطعی نشوید، یک کد تخفیف اختصاصی {percent}٪ برایتان صادر شد:\n"
             f"🎟 کد تخفیف: `{code}`\n"
@@ -260,8 +289,13 @@ async def _send_single_volume_reminder(bot, db, row, mark_fn, cache, kind="custo
         f"{_renew_instruction(renew_label)}"
     )
 
+    rich_html = _rich_reminder_html(
+        "📉 یادآوری اتمام حجم",
+        [("📦 سرویس", row["product_name"]), ("🔋 حجم باقی‌مانده", f"{remaining_gb:.2f} گیگ"),
+         ("📊 درصد باقی‌مانده", f"{100 - round(percent_used)}٪")],
+        discount, _renew_instruction(renew_label))
     try:
-        await send_telegram(bot, db, user_id, text, parse_mode="Markdown", reply_markup=markup)
+        await _send_reminder_message(bot, db, user_id, text, markup, rich_html)
     except Exception:
         logger.warning("ارسال یادآوری اتمام حجم به کاربر %s ناموفق بود.", user_id)
 
