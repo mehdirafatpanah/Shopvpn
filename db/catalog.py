@@ -1412,7 +1412,7 @@ class CatalogMixin:
             return
         allowed = {"name", "name_prefix", "panel_server_id", "volume_mb", "duration_hours",
                    "is_active", "sort_order", "provision_ssh_node_id", "provision_ssh_protocol",
-                   "provision_target_config", "base_users", "extra_user_price", "max_users", "emoji"}
+                   "provision_target_config", "base_users", "extra_user_price", "max_users", "emoji", "btn_style"}
         sets, values = [], []
         for k, v in fields.items():
             if k in allowed:
@@ -1420,6 +1420,8 @@ class CatalogMixin:
                     v = json.dumps(v, ensure_ascii=False) if v else None
                 if k in ("panel_server_id", "provision_ssh_node_id", "emoji"):
                     v = v or None
+                if k == "btn_style":
+                    v = v if v in ("primary", "success", "danger") else ""
                 sets.append(f"{k}=?")
                 values.append(v)
         if not sets:
@@ -1441,6 +1443,28 @@ class CatalogMixin:
                 "UPDATE custom_configs SET source=?, product_id=? WHERE id=?",
                 (source, product_id, int(config_id)),
             )
+
+
+    def move_test_config_plan(self, plan_id: int, direction: str) -> bool:
+        """پلن تست را در فهرست یک جا بالا («up») یا پایین («down») می‌برد.
+        ترتیب فعلی (sort_order, id) اول به شماره‌های پشت‌سرهم تبدیل می‌شود تا
+        مقدارهای تکراری/صفرِ قدیمی جابه‌جایی را خراب نکنند. اگر جابه‌جایی
+        ممکن نبود (اول/آخر فهرست یا پلن ناموجود) False برمی‌گرداند."""
+        if direction not in ("up", "down"):
+            return False
+        with self._get_conn() as conn:
+            ids = [r["id"] for r in conn.execute(
+                "SELECT id FROM test_config_plans ORDER BY sort_order, id").fetchall()]
+            if int(plan_id) not in ids:
+                return False
+            i = ids.index(int(plan_id))
+            j = i - 1 if direction == "up" else i + 1
+            if j < 0 or j >= len(ids):
+                return False
+            ids[i], ids[j] = ids[j], ids[i]
+            for pos, pid in enumerate(ids):
+                conn.execute("UPDATE test_config_plans SET sort_order=? WHERE id=?", (pos, pid))
+        return True
 
 
     def toggle_test_config_plan(self, plan_id: int) -> None:
@@ -1880,6 +1904,66 @@ class CatalogMixin:
                 logging.getLogger("catalog").exception("gift attach failed for order %s", order_id)
         return new_id
 
+
+    def sync_custom_config_from_panel(self, custom_config_id: int, usage: dict):
+        """حجم و تاریخ انقضای تغییرداده‌شده مستقیم روی پنل VPN را در رکورد محلی هم‌سو می‌کند
+        (سرویس‌های استخر مشترک VPN+SSH مستثنی‌اند). ردیف به‌روز را برمی‌گرداند، یا None اگر تغییری نبود."""
+        if not isinstance(usage, dict):
+            return None
+        limit_bytes = int(usage.get("data_limit_bytes") or 0)
+        expire_epoch = usage.get("expires_at")
+        try:
+            expire_epoch = int(expire_epoch) if expire_epoch else None
+        except (TypeError, ValueError):
+            expire_epoch = None
+        if expire_epoch is not None and expire_epoch < 1_000_000_000:
+            expire_epoch = None
+        with self._get_conn() as conn:
+            row = conn.execute(
+                "SELECT * FROM custom_configs WHERE id=? AND status='active'", (custom_config_id,)
+            ).fetchone()
+            if not row:
+                return None
+            pooled = conn.execute(
+                "SELECT 1 FROM quota_pool_members WHERE service_kind='vpn' AND service_id=? LIMIT 1",
+                (f"custom_config:{int(custom_config_id)}",),
+            ).fetchone()
+            if pooled:
+                return None
+            new_volume = row["volume_gb"]
+            if limit_bytes > 0:
+                new_volume = max(1, int(round(limit_bytes / (1024 ** 3))))
+            new_expires = row["expires_at"]
+            new_duration = row["duration_days"]
+            if expire_epoch is not None:
+                exp_dt = datetime.utcfromtimestamp(expire_epoch)
+                new_expires = exp_dt.isoformat()
+                try:
+                    created = datetime.fromisoformat(str(row["created_at"]).replace("T", " ")[:19])
+                    new_duration = max(1, int(round((exp_dt - created).total_seconds() / 86400)))
+                except (TypeError, ValueError):
+                    pass
+            old_exp_dt = None
+            if row["expires_at"]:
+                try:
+                    old_exp_dt = datetime.fromisoformat(str(row["expires_at"]))
+                except ValueError:
+                    old_exp_dt = None
+            time_changed = expire_epoch is not None and (
+                old_exp_dt is None or abs((datetime.utcfromtimestamp(expire_epoch) - old_exp_dt).total_seconds()) > 60
+            )
+            volume_changed = limit_bytes > 0 and new_volume != row["volume_gb"]
+            if not time_changed and not volume_changed:
+                return None
+            extended = time_changed and (old_exp_dt is None or datetime.utcfromtimestamp(expire_epoch) > old_exp_dt)
+            raised = volume_changed and new_volume > (row["volume_gb"] or 0)
+            conn.execute(
+                "UPDATE custom_configs SET volume_gb=?, duration_days=?, expires_at=?, "
+                "renewal_reminder_sent=CASE WHEN ? THEN 0 ELSE renewal_reminder_sent END, "
+                "volume_reminder_sent=CASE WHEN ? THEN 0 ELSE volume_reminder_sent END WHERE id=?",
+                (new_volume, new_duration, new_expires, int(extended), int(raised), custom_config_id),
+            )
+            return conn.execute("SELECT * FROM custom_configs WHERE id=?", (custom_config_id,)).fetchone()
 
     def sync_custom_config_expiry(self, custom_config_id: int, expires_at: str) -> bool:
         """پس از اولین مصرف، تاریخ انقضای واقعی برگشتی از پنل را در DB ثبت می‌کند."""

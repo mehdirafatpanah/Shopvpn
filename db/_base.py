@@ -1962,6 +1962,7 @@ class DatabaseBase:
         ("extra_user_price", "INTEGER DEFAULT 0"),
         ("max_users", "INTEGER DEFAULT 0"),
         ("emoji", "TEXT"),
+        ("btn_style", "TEXT DEFAULT ''"),
     )
 
     def _migrate_test_config_plans(self, conn):
@@ -1982,7 +1983,7 @@ class DatabaseBase:
                 "created_at TEXT DEFAULT CURRENT_TIMESTAMP, "
                 "provision_ssh_node_id INTEGER, provision_ssh_protocol TEXT DEFAULT 'ssh', "
                 "provision_target_config TEXT, base_users INTEGER DEFAULT 0, "
-                "extra_user_price INTEGER DEFAULT 0, max_users INTEGER DEFAULT 0, emoji TEXT)"
+                "extra_user_price INTEGER DEFAULT 0, max_users INTEGER DEFAULT 0, emoji TEXT, btn_style TEXT DEFAULT '')"
             )
             cols = ", ".join(old_cols)
             conn.execute(f"INSERT INTO test_config_plans_new ({cols}) SELECT {cols} FROM test_config_plans")
@@ -2152,6 +2153,8 @@ class DatabaseBase:
             ("users", "test_limit_override", "INTEGER"),
             ("welcome_gift_queue", "result_json", "TEXT"),
             ("welcome_gift_queue", "option_id", "INTEGER"),
+            ("welcome_gift_options", "emoji", "TEXT"),
+            ("welcome_gift_options", "btn_style", "TEXT DEFAULT ''"),
             ("products", "is_hidden", "INTEGER DEFAULT 0"),
             ("products", "btn_style", "TEXT DEFAULT ''"),
             ("products", "product_kind", "TEXT DEFAULT 'config'"),
@@ -2380,6 +2383,7 @@ class DatabaseBase:
             ("orders", "custom_product_id", "INTEGER"),
             ("orders", "custom_duration_days", "INTEGER"),
             ("custom_configs", "product_id", "INTEGER"),
+            ("custom_configs", "product_label", "TEXT"),
             # غیرفعال‌سازی اداری یک کانفیگ بانکی توسط ادمین (بدون حذف کامل)؛ وقتی
             # فعال باشد، لینک دیگر به کاربر (در بات/مینی‌اپ) نمایش داده نمی‌شود.
             ("configs", "is_disabled", "INTEGER DEFAULT 0"),

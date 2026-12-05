@@ -1369,7 +1369,7 @@ class SystemMixin:
             return int(cur.rowcount or 0)
 
     def list_welcome_gift_options(self, active_only: bool = False) -> list:
-        sql = "SELECT id, title, product_id, volume_gb, days, is_active, sort_order FROM welcome_gift_options"
+        sql = "SELECT id, title, product_id, volume_gb, days, is_active, sort_order, emoji, btn_style FROM welcome_gift_options"
         if active_only:
             sql += " WHERE is_active=1"
         sql += " ORDER BY sort_order, id"
@@ -1379,7 +1379,7 @@ class SystemMixin:
     def get_welcome_gift_option(self, option_id: int):
         with self._get_conn() as conn:
             row = conn.execute(
-                "SELECT id, title, product_id, volume_gb, days, is_active, sort_order FROM welcome_gift_options WHERE id=?",
+                "SELECT id, title, product_id, volume_gb, days, is_active, sort_order, emoji, btn_style FROM welcome_gift_options WHERE id=?",
                 (int(option_id),),
             ).fetchone()
         return dict(row) if row else None
@@ -1395,24 +1395,58 @@ class SystemMixin:
             legacy = 0
         if legacy > 0:
             return [{"id": 0, "title": "🎁 اشتراک هدیه", "product_id": legacy,
-                     "volume_gb": "", "days": "", "is_active": 1, "sort_order": 0}]
+                     "volume_gb": "", "days": "", "is_active": 1, "sort_order": 0,
+                     "emoji": "", "btn_style": ""}]
         return []
 
-    def add_welcome_gift_option(self, title: str, product_id: int, volume_gb: str = "", days: str = "") -> int:
+    @staticmethod
+    def _wgift_style(value) -> str:
+        return value if value in ("primary", "success", "danger") else ""
+
+    def add_welcome_gift_option(self, title: str, product_id: int, volume_gb: str = "", days: str = "",
+                                emoji: str = "", btn_style: str = "") -> int:
         with self._get_conn() as conn:
             nxt = conn.execute("SELECT COALESCE(MAX(sort_order), 0) + 1 FROM welcome_gift_options").fetchone()[0]
             cur = conn.execute(
-                "INSERT INTO welcome_gift_options (title, product_id, volume_gb, days, sort_order) VALUES (?, ?, ?, ?, ?)",
-                ((title or "").strip()[:60], int(product_id), str(volume_gb or ""), str(days or ""), int(nxt)),
+                "INSERT INTO welcome_gift_options (title, product_id, volume_gb, days, sort_order, emoji, btn_style) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                ((title or "").strip()[:60], int(product_id), str(volume_gb or ""), str(days or ""), int(nxt),
+                 (emoji or "").strip()[:16] or None, self._wgift_style(btn_style)),
             )
             return int(cur.lastrowid)
 
-    def update_welcome_gift_option(self, option_id: int, title: str, product_id: int, volume_gb: str = "", days: str = "") -> None:
+    def update_welcome_gift_option(self, option_id: int, title: str, product_id: int, volume_gb: str = "", days: str = "",
+                                   emoji=None, btn_style=None) -> None:
+        """emoji/btn_style = None یعنی بدون تغییر؛ emoji='' یعنی پیش‌فرض، '-' یعنی بدون ایموجی."""
+        sets = ["title=?", "product_id=?", "volume_gb=?", "days=?"]
+        values = [(title or "").strip()[:60], int(product_id), str(volume_gb or ""), str(days or "")]
+        if emoji is not None:
+            sets.append("emoji=?")
+            values.append((emoji or "").strip()[:16] or None)
+        if btn_style is not None:
+            sets.append("btn_style=?")
+            values.append(self._wgift_style(btn_style))
+        values.append(int(option_id))
         with self._get_conn() as conn:
-            conn.execute(
-                "UPDATE welcome_gift_options SET title=?, product_id=?, volume_gb=?, days=? WHERE id=?",
-                ((title or "").strip()[:60], int(product_id), str(volume_gb or ""), str(days or ""), int(option_id)),
-            )
+            conn.execute(f"UPDATE welcome_gift_options SET {', '.join(sets)} WHERE id=?", values)
+
+    def move_welcome_gift_option(self, option_id: int, direction: str) -> bool:
+        """گزینه‌ی هدیه را در فهرست یک جا بالا («up») یا پایین («down») می‌برد (ترتیب نمایش به کاربر)."""
+        if direction not in ("up", "down"):
+            return False
+        with self._get_conn() as conn:
+            ids = [r["id"] for r in conn.execute(
+                "SELECT id FROM welcome_gift_options ORDER BY sort_order, id").fetchall()]
+            if int(option_id) not in ids:
+                return False
+            i = ids.index(int(option_id))
+            j = i - 1 if direction == "up" else i + 1
+            if j < 0 or j >= len(ids):
+                return False
+            ids[i], ids[j] = ids[j], ids[i]
+            for pos, oid in enumerate(ids):
+                conn.execute("UPDATE welcome_gift_options SET sort_order=? WHERE id=?", (pos, oid))
+        return True
 
     def toggle_welcome_gift_option(self, option_id: int) -> None:
         with self._get_conn() as conn:
@@ -1815,6 +1849,12 @@ class SystemMixin:
                 "SELECT force_join_exempt FROM users WHERE telegram_id=?", (tg_id,)
             ).fetchone()
             return bool(row and row["force_join_exempt"])
+
+
+    def count_force_join_exempt(self) -> int:
+        with self._get_conn() as conn:
+            row = conn.execute("SELECT COUNT(*) AS c FROM users WHERE force_join_exempt=1").fetchone()
+            return int(row["c"] or 0)
 
 
     def set_force_join_exempt(self, tg_id: int):

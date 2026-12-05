@@ -190,6 +190,48 @@ class PanelMigrationMixin:
                 (int(cc_id), "panel_migration", history_detail or None),
             )
 
+    def pm_dest_products(self) -> list:
+        """محصولات قابل‌انتخاب به‌عنوان مقصد انتقال یک اشتراک (فروش + پلن کانفیگ شخصی) به‌همراه پنلشان."""
+        out = []
+        with self._get_conn() as conn:
+            rows = conn.execute(
+                "SELECT id, name, provision_server_id AS panel_id FROM products "
+                "WHERE provision_server_id IS NOT NULL AND is_active=1 AND COALESCE(is_hidden,0)=0 ORDER BY id"
+            ).fetchall()
+            out += [{"kind": "product", "id": r["id"], "name": r["name"], "panel_id": r["panel_id"]} for r in rows]
+            rows = conn.execute(
+                "SELECT id, name, panel_server_id AS panel_id FROM custom_config_products "
+                "WHERE is_active=1 ORDER BY sort_order, id"
+            ).fetchall()
+            out += [{"kind": "custom", "id": r["id"], "name": r["name"], "panel_id": r["panel_id"]} for r in rows]
+        return out
+
+    def pm_resolve_product(self, kind: str, product_id: int):
+        with self._get_conn() as conn:
+            if kind == "product":
+                r = conn.execute("SELECT id, name, provision_server_id AS panel_id, provision_target_config AS target "
+                                 "FROM products WHERE id=?", (int(product_id),)).fetchone()
+            elif kind == "custom":
+                r = conn.execute("SELECT id, name, panel_server_id AS panel_id, NULL AS target "
+                                 "FROM custom_config_products WHERE id=?", (int(product_id),)).fetchone()
+            else:
+                r = None
+        return dict(r) if r else None
+
+    def pm_apply_product(self, cc_id: int, kind: str, product_id: int, name: str) -> None:
+        """بعد از انتقال: اشتراک با نام محصول مقصد نمایش داده می‌شود (سفارش مرتبط هم به محصول مقصد وصل می‌شود)."""
+        with self._get_conn() as conn:
+            conn.execute("UPDATE custom_configs SET product_label=?, product_id=? WHERE id=?",
+                         (name, int(product_id) if kind == "custom" else None, int(cc_id)))
+            if kind == "product":
+                row = conn.execute("SELECT order_id FROM custom_configs WHERE id=?", (int(cc_id),)).fetchone()
+                if row and row["order_id"]:
+                    conn.execute("UPDATE orders SET product_id=? WHERE id=?", (int(product_id), int(row["order_id"])))
+            conn.execute(
+                "INSERT INTO custom_config_history (custom_config_id, event_type, detail) VALUES (?,?,?)",
+                (int(cc_id), "panel_migration", f"محصول جدید: {name}"),
+            )
+
     # ----- انتقال فروش (محصولات جدید هم روی پنل مقصد ساخته شوند) ----------------
     def pm_retarget_sales(self, source_id: int, dest_id: int) -> dict:
         src, dst = int(source_id), int(dest_id)
