@@ -312,12 +312,14 @@ def obtain_cert(args):
         print("⚠️ گواهی خودامضا: در کلادفلر حالت SSL را روی Full (نه Strict) بگذارید.")
     else:
         sh("systemctl stop nginx", check=False)
-        sh(["certbot", "certonly", "--standalone", "-d", args.domain, "-m", args.email, "--agree-tos", "-n"])
+        sh(["certbot", "certonly", "--standalone", "-d", args.domain, "-m", args.email, "--agree-tos", "-n",
+            "--pre-hook", "systemctl stop nginx || true", "--post-hook", "systemctl start nginx || true"])
         live = Path("/etc/letsencrypt/live") / args.domain
         cert, key = live / "fullchain.pem", live / "privkey.pem"
         Path("/etc/letsencrypt/renewal-hooks/deploy").mkdir(parents=True, exist_ok=True)
-        Path("/etc/letsencrypt/renewal-hooks/deploy/shopvpn-nginx.sh").write_text("#!/bin/sh\nsystemctl reload nginx\n")
+        Path("/etc/letsencrypt/renewal-hooks/deploy/shopvpn-nginx.sh").write_text("#!/bin/sh\nsystemctl reload nginx || true\n")
         os.chmod("/etc/letsencrypt/renewal-hooks/deploy/shopvpn-nginx.sh", 0o755)
+        sh("systemctl unmask certbot.timer; systemctl enable --now certbot.timer", check=False)
     key.chmod(0o600) if key.parent == CERT_DIR else None
     return str(cert), str(key)
 
