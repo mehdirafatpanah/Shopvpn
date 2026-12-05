@@ -294,7 +294,14 @@ class OrdersMixin:
                             (amount, row["user_id"]),
                         )
             self._grant_coins(conn, row["user_id"], renewal_points, coin_days)
-            return True
+            buyer_id = row["user_id"]
+            commission_base = int(row["base_price"] or row["final_price"] or 0)
+        try:
+            self._apply_inline_reseller_commission(buyer_id, commission_base)
+        except Exception:
+            import logging
+            logging.getLogger("orders").exception("پرداخت کارمزد نماینده روی تمدید سفارش #%s ناموفق بود.", order_id)
+        return True
 
 
     def get_order_cashback(self, order_id: int):

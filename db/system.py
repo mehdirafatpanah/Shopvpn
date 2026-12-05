@@ -1240,6 +1240,18 @@ class SystemMixin:
             return None
         if self.get_setting("referral_enabled", "1") != "1":
             return None
+        commission_owner = self._inline_commission_owner(referred_user_tg_id)
+        if (
+            commission_owner
+            and self.get_setting("reseller_inline_commission_enabled", "1") == "1"
+            and self.is_inline_reseller(commission_owner)
+        ):
+            with self._get_conn() as conn:
+                ref_row = conn.execute(
+                    "SELECT referred_by FROM users WHERE telegram_id=?", (referred_user_tg_id,)
+                ).fetchone()
+            if ref_row and ref_row["referred_by"] == commission_owner:
+                return None
         percent = int(self.get_setting("referral_renewal_percent", "0") or 0)
         if percent <= 0:
             return None
