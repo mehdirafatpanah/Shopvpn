@@ -4927,6 +4927,7 @@ async function openServiceManagerModal(ccId, onChange, shared) {
     ['مصرف زنده از پنل', usage],
     ['انقضا', `${d.expires_at ? fmtDate(d.expires_at) : '—'}${d.start_on_first_use && !d.expires_at ? ' (On-hold؛ شروع از اولین اتصال)' : ''}`],
     ['پنل / یوزرنیم روی پنل', `${esc(d.panel_name || '—')} / <span class="mono">${esc(d.username)}</span>`],
+    ...(d.product_name ? [['محصول', esc(d.product_name)]] : []),
     ['سفارش / ساخت', `${d.order_id ? '#' + d.order_id : '—'} / ${d.created_at ? fmtDate(d.created_at) : '—'}`],
   ];
   const linkField = (label, v, id) => v ? `<label class="field"><span>${label}</span><div style="display:flex;gap:6px"><input class="input mono" readonly dir="ltr" value="${esc(v)}" id="${id}"><button class="btn btn-sm" data-sv-copy="${id}">کپی</button></div></label>` : '';
@@ -4950,6 +4951,7 @@ async function openServiceManagerModal(ccId, onChange, shared) {
         + a('rename', '✏️ تغییر نام')
         + (d.duration_days > 0 ? a('autorenew', d.auto_renew ? '⏸ خاموش‌کردن تمدید خودکار' : '🔁 روشن‌کردن تمدید خودکار') : '')
         + a('transfer', '👤 انتقال به کاربر دیگر')
+        + a('migrate', '🚚 انتقال به پنل دیگر')
         + (d.dsub_enabled ? a('dsub', '♻️ توکن جدید ساب اختصاصی') : '')
         + a('cut', '✂️ قطع دسترسی و لینک جدید') : (d.dsub_enabled ? a('dsub', '♻️ توکن جدید ساب اختصاصی') : '')}
       ${a('history', '🕒 تاریخچه')}
@@ -4985,6 +4987,41 @@ async function openServiceManagerModal(ccId, onChange, shared) {
           if (!confirm('این عملیات غیرقابل بازگشت است. ادامه می‌دهید؟')) return;
           await apiPost(`/custom-configs/${ccId}/transfer`, { target_telegram_id: parseInt(targetId.trim(), 10) });
           toast('انتقال انجام شد.'); shared.changed = true; close();
+        }
+        else if (act === 'migrate') {
+          const info = await apiGet(`/custom-configs/${ccId}/panel-targets`);
+          const prods = (info.products || []).filter(x => Number(x.panel_id) !== Number(info.current_id) || true);
+          if (!info.destinations.length && !prods.length) { toast('پنل یا محصول مقصدی برای انتقال وجود ندارد.', true); return; }
+          openModal('🚚 انتقال سرویس به پنل دیگر', `
+            <p class="card-sub">حجم و زمان باقی‌مانده روی پنل مقصد ساخته می‌شود و رکورد سرویس به آن پنل منتقل می‌شود. اگر انتقال شکست بخورد، سرویس قبلی دست‌نخورده می‌ماند.</p>
+            <label class="field"><span>محصول مقصد (اشتراک با نام این محصول نمایش داده می‌شود)</span><select class="input" id="mg-prod"><option value="">— فقط تغییر پنل، بدون تغییر محصول —</option>${prods.map(x => `<option value="${x.kind}:${x.id}" data-panel="${x.panel_id}">${x.kind === 'custom' ? '🛠 ' : '🛒 '}${esc(x.name)}</option>`).join('')}</select></label>
+            <label class="field"><span>پنل مقصد</span><select class="input" id="mg-dest">${info.destinations.map(x => `<option value="${x.id}">${esc(x.name)} (${esc(x.type_label)})</option>`).join('')}</select></label>
+            <label class="field field-row"><input type="checkbox" id="mg-notify" checked><span>ارسال پیام و لینک ساب جدید به کاربر</span></label>
+            <label class="field field-row"><input type="checkbox" id="mg-disable"><span>غیرفعال‌کردن کاربر قدیمی روی پنل مبدأ (حذف نمی‌شود)</span></label>
+            <button class="btn btn-primary" id="mg-run" style="margin-top:10px">انتقال</button>`, (mb, closeMg) => {
+            const prodSel = $('#mg-prod', mb), destSel = $('#mg-dest', mb);
+            prodSel.onchange = () => {
+              const opt = prodSel.selectedOptions[0];
+              destSel.disabled = !!prodSel.value;
+              if (prodSel.value && opt.dataset.panel) destSel.value = opt.dataset.panel;
+            };
+            $('#mg-run', mb).onclick = async () => {
+              const btnRun = $('#mg-run', mb);
+              if (!confirm('سرویس به پنل انتخاب‌شده منتقل می‌شود. ادامه می‌دهید؟')) return;
+              btnRun.disabled = true; btnRun.textContent = 'در حال انتقال...';
+              try {
+                const [pk, pid] = prodSel.value ? prodSel.value.split(':') : ['', '0'];
+                const r = await apiPost(`/custom-configs/${ccId}/migrate-panel`, {
+                  dest_id: prodSel.value ? 0 : Number(destSel.value),
+                  product_kind: pk, product_id: Number(pid),
+                  notify_users: $('#mg-notify', mb).checked,
+                  disable_old: $('#mg-disable', mb).checked,
+                });
+                closeMg();
+                done(`سرویس به «${r.dest_name}»${r.product_name ? ` (محصول «${r.product_name}»)` : ''} منتقل شد${r.estimated ? ' (حجم باقی‌مانده تخمینی)' : ''}.`);
+              } catch (e) { handleErr(e); btnRun.disabled = false; btnRun.textContent = 'انتقال'; }
+            };
+          });
         }
         else if (act === 'dsub') {
           if (!confirm('لینک اختصاصی قبلی باطل و لینک جدید ساخته می‌شود. ادامه می‌دهید؟')) return;
@@ -5244,6 +5281,7 @@ function wireUserBankConfigActions(body, tgId, close) {
 const SVC_EVENT_LABEL = {
   purchase: 'خرید', renewal: 'تمدید', toggle: 'فعال/غیرفعال',
   auto_renew_toggle: 'تمدید خودکار', rename: 'تغییر نام', transfer: 'انتقال',
+  panel_migration: 'انتقال به پنل دیگر', location_change: 'تغییر لوکیشن',
   cut_access: 'قطع دسترسی', auto_renew: 'تمدید خودکار (خودکار انجام‌شده)',
   admin_extend: 'افزودن حجم/زمان (ادمین)', admin_reduce: 'کاهش حجم/زمان (ادمین)', dsub_regen: 'توکن جدید ساب اختصاصی',
 };
@@ -8390,6 +8428,22 @@ async function renderSalesSettings() {
     return parts.join(' · ') || 'پنل: —';
   }
 
+  /* ظاهر دکمه‌ی محصول تست/هدیه در ربات: ایموجی + رنگ (آبی/سبز/قرمز) و دکمه‌های بالا/پایین برای ترتیب نمایش */
+  const BTN_STYLE_OPTS = [['', 'پیش‌فرض'], ['primary', '🔵 آبی'], ['success', '🟢 سبز'], ['danger', '🔴 قرمز']];
+  const btnStyleDot = st => ({ primary: '🔵', success: '🟢', danger: '🔴' }[st] || '');
+  function btnLookFieldsHtml(prefix, emoji, style, emojiHint) {
+    return `
+      <label class="field"><span>ایموجی دکمه (${emojiHint})</span><input class="input" id="${prefix}-emoji" maxlength="16" value="${esc(emoji || '')}"></label>
+      <label class="field"><span>رنگ دکمه در ربات</span><select class="input" id="${prefix}-style">${BTN_STYLE_OPTS.map(([v, l]) => `<option value="${v}" ${v === (style || '') ? 'selected' : ''}>${l}</option>`).join('')}</select></label>`;
+  }
+  function btnLookRead(body, prefix) {
+    return { emoji: body.querySelector(`#${prefix}-emoji`).value.trim(), btn_style: body.querySelector(`#${prefix}-style`).value };
+  }
+  function moveButtonsHtml(attr, id, idx, total) {
+    return `<button class="btn btn-sm" title="بالا" data-${attr}="${id}:up" ${idx === 0 ? 'disabled' : ''}>▲</button>
+          <button class="btn btn-sm" title="پایین" data-${attr}="${id}:down" ${idx === total - 1 ? 'disabled' : ''}>▼</button>`;
+  }
+
   function renderTestPlansList(plans) {
     const box = $('#test-plans-list', root);
     if (!plans.length) {
@@ -8399,10 +8453,11 @@ async function renderSalesSettings() {
     box.innerHTML = plans.map(p => `
       <div class="row-item" data-plan-id="${p.id}" style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between;padding:8px 0;border-bottom:1px solid var(--border,#333)">
         <div>
-          <b>${p.is_active ? '🟢' : '🔴'} ${esc(p.name)}</b>
+          <b>${p.is_active ? '🟢' : '🔴'} ${p.emoji && p.emoji !== '-' ? esc(p.emoji) + ' ' : ''}${esc(p.name)}${p.btn_style ? ' ' + btnStyleDot(p.btn_style) : ''}</b>
           <div class="card-sub">پیشوند: ${esc(p.name_prefix)} · ${_tpTargets(p)} · ${_tpVol(p.volume_mb)} / ${_tpDur(p.duration_hours)}${p.base_users ? ` · ${p.base_users} کاربر` : ''}</div>
         </div>
-        <div style="display:flex;gap:6px">
+        <div style="display:flex;gap:6px;flex-wrap:wrap">
+          ${moveButtonsHtml('tp-move', p.id, plans.indexOf(p), plans.length)}
           <button class="btn btn-sm" data-tp-edit="${p.id}">ویرایش</button>
           <button class="btn btn-sm" data-tp-toggle="${p.id}">${p.is_active ? 'غیرفعال کن' : 'فعال کن'}</button>
           <button class="btn btn-sm btn-danger" data-tp-del="${p.id}">حذف</button>
@@ -8410,6 +8465,10 @@ async function renderSalesSettings() {
       </div>
     `).join('');
 
+    $$('[data-tp-move]', box).forEach(b => b.addEventListener('click', async () => {
+      const [id, dir] = b.dataset.tpMove.split(':');
+      try { await apiPost(`/test-config/plans/${id}/move`, { direction: dir }); await reloadTestPlans(); } catch (e) { handleErr(e); }
+    }));
     $$('[data-tp-toggle]', box).forEach(b => b.addEventListener('click', async () => {
       try { await apiPost(`/test-config/plans/${b.dataset.tpToggle}/toggle`); await reloadTestPlans(); } catch (e) { handleErr(e); }
     }));
@@ -8446,6 +8505,7 @@ async function renderSalesSettings() {
         <label class="field"><span>پیشوند نام کاربری (فقط حروف/عدد انگلیسی)</span><input class="input" id="tpf-prefix" style="direction:ltr;text-align:left" value="${plan ? esc(plan.name_prefix) : 'test'}"></label>
         <label class="field"><span>حجم (مگابایت - برای ۱ گیگ عدد 1024 بزن)</span><input class="input" id="tpf-volume" type="number" value="${plan ? plan.volume_mb : 1024}"></label>
         <label class="field"><span>مدت (ساعت - برای ۱ روز عدد 24 بزن)</span><input class="input" id="tpf-duration" type="number" value="${plan ? plan.duration_hours : 24}"></label>
+        ${btnLookFieldsHtml('tpf', plan ? plan.emoji : '', plan ? plan.btn_style : '', 'خالی = پیش‌فرض 🧪 ، علامت - = بدون ایموجی')}
         ${productProvisionFieldsHtml(panelServers, sshNodes, prefill)}
         <button class="btn btn-primary btn-sm" id="tpf-save">ذخیره</button>
       </div>
@@ -8481,6 +8541,7 @@ async function renderSalesSettings() {
           base_users: prov.base_users,
           extra_user_price: prov.extra_user_price,
           max_users: prov.max_users,
+          ...btnLookRead(body, 'tpf'),
         };
         try {
           if (isEdit) await apiPut(`/test-config/plans/${plan.id}`, body_);
@@ -8508,15 +8569,20 @@ async function renderSalesSettings() {
       box.innerHTML = opts.map(o => `
         <div class="row-item" style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between;padding:8px 0;border-bottom:1px solid var(--border,#333)">
           <div>
-            <b>${o.is_active ? '🟢' : '🔴'} ${esc(o.title)}</b>
+            <b>${o.is_active ? '🟢' : '🔴'} ${o.emoji && o.emoji !== '-' ? esc(o.emoji) + ' ' : ''}${esc(o.title)}${o.btn_style ? ' ' + btnStyleDot(o.btn_style) : ''}</b>
             <div class="card-sub">محصول: ${esc(o.product_name || '—')} · پنل: ${esc(o.panel_server_name || '—')} · حجم: ${esc(String(wgAmt(o.volume_gb)))} · مدت: ${esc(String(wgAmt(o.days)))}</div>
           </div>
-          <div style="display:flex;gap:6px">
+          <div style="display:flex;gap:6px;flex-wrap:wrap">
+            ${moveButtonsHtml('wg-move', o.id, opts.indexOf(o), opts.length)}
             <button class="btn btn-sm" data-wg-edit="${o.id}">ویرایش</button>
             <button class="btn btn-sm" data-wg-toggle="${o.id}">${o.is_active ? 'غیرفعال کن' : 'فعال کن'}</button>
             <button class="btn btn-sm btn-danger" data-wg-del="${o.id}">حذف</button>
           </div>
         </div>`).join('');
+      $$('[data-wg-move]', box).forEach(b => b.addEventListener('click', async () => {
+        const [id, dir] = b.dataset.wgMove.split(':');
+        try { await apiPost(`/welcome-gift/options/${id}/move`, { direction: dir }); await reloadWgift(); } catch (e) { handleErr(e); }
+      }));
       $$('[data-wg-toggle]', box).forEach(b => b.addEventListener('click', async () => {
         try { await apiPost(`/welcome-gift/options/${b.dataset.wgToggle}/toggle`); await reloadWgift(); } catch (e) { handleErr(e); }
       }));
@@ -8536,6 +8602,7 @@ async function renderSalesSettings() {
           <label class="field"><span>محصول (تعیین‌کننده‌ی پنل/نود)</span><select class="input" id="wgf-product">${products.map(p => `<option value="${p.id}" ${opt && opt.product_id === p.id ? 'selected' : ''}>${esc(p.label)}</option>`).join('')}</select></label>
           <label class="field"><span>حجم (گیگ؛ خالی = پیش‌فرض، 0 = نامحدود)</span><input class="input" id="wgf-volume" value="${opt ? esc(opt.volume_gb || '') : ''}"></label>
           <label class="field"><span>مدت (روز؛ خالی = پیش‌فرض، 0 = نامحدود)</span><input class="input" id="wgf-days" value="${opt ? esc(opt.days || '') : ''}"></label>
+          ${btnLookFieldsHtml('wgf', opt ? opt.emoji : '', opt ? opt.btn_style : '', 'خالی = بدون ایموجی اضافه')}
           <button class="btn btn-primary btn-sm" id="wgf-save">ذخیره</button>
         </div>`, (body, close) => {
         $('#wgf-save', body).addEventListener('click', async () => {
@@ -8544,6 +8611,7 @@ async function renderSalesSettings() {
             product_id: Number($('#wgf-product', body).value),
             volume_gb: $('#wgf-volume', body).value.trim(),
             days: $('#wgf-days', body).value.trim(),
+            ...btnLookRead(body, 'wgf'),
           };
           if (!payload.title) { toast('عنوان گزینه الزامی است.'); return; }
           try {
@@ -15071,7 +15139,7 @@ document.addEventListener('click', async e => {
 
 // تنظیمات کامل صفحه لینک ساب اختصاصی؛ تنها مرجع این تنظیمات (تب «شخصی‌سازی وب»).
 // فقط یک iframe پیش‌نمایش (#sub-page-preview-frame) در کل پنل وجود دارد.
-const SUB_PAGE_KEYS = ['dsub_accent_color', 'dsub_apps_hidden', 'dsub_apps_rec', 'dsub_base_url', 'dsub_brand', 'dsub_cache_ttl', 'dsub_card_style', 'dsub_custom_apps', 'dsub_custom_template', 'dsub_custom_template_enabled', 'dsub_density', 'dsub_enabled', 'dsub_expired_placeholder', 'dsub_expired_text', 'dsub_faq', 'dsub_footer_text', 'dsub_info_line', 'dsub_info_line_text', 'dsub_limited_text', 'dsub_log_enabled', 'dsub_logo_url', 'dsub_notice', 'dsub_profile_title', 'dsub_secondary_color', 'dsub_show_apps', 'dsub_show_chart', 'dsub_show_configs', 'dsub_show_faq', 'dsub_show_qr', 'dsub_style', 'dsub_support_url', 'dsub_theme', 'dsub_update_interval', 'dsub_usage_sampling', 'dsub_web_page'];
+const SUB_PAGE_KEYS = ['dsub_accent_color', 'dsub_apps_hidden', 'dsub_apps_rec', 'dsub_base_url', 'dsub_brand', 'dsub_cache_ttl', 'dsub_card_style', 'dsub_custom_apps', 'dsub_custom_template', 'dsub_custom_template_enabled', 'dsub_density', 'dsub_enabled', 'dsub_expired_placeholder', 'dsub_expired_text', 'dsub_faq', 'dsub_footer_text', 'dsub_info_line', 'dsub_info_line_text', 'dsub_limited_text', 'dsub_log_enabled', 'dsub_logo_url', 'dsub_main_app_show', 'dsub_main_app_title', 'dsub_main_apps', 'dsub_notice', 'dsub_profile_title', 'dsub_secondary_color', 'dsub_show_apps', 'dsub_show_chart', 'dsub_show_configs', 'dsub_show_faq', 'dsub_show_qr', 'dsub_style', 'dsub_support_url', 'dsub_theme', 'dsub_update_interval', 'dsub_usage_sampling', 'dsub_web_page'];
 // ---------------------------------------------------------------------------
 // مدیریت ساب مرکزی و ساب‌های اختصاصی (هر ساب: دامنه + SSL + پنل‌ها + شخصی‌سازی مستقل)
 // ---------------------------------------------------------------------------
@@ -15305,6 +15373,79 @@ async function bindDsubProfiles(root) {
   await load();
 }
 
+const SUB_MAIN_APP_PLATFORMS = [['ios', 'iOS'], ['android', 'اندروید'], ['windows', 'ویندوز'], ['mac', 'مک'], ['linux', 'لینوکس']];
+
+let _dsubSamples = null;
+
+function bindSubSamples(root) {
+  const keys = ['dsub_faq', 'dsub_custom_apps', 'dsub_apps_hidden', 'dsub_apps_rec'];
+  const mount = async () => {
+    try { if (!_dsubSamples) _dsubSamples = await apiGet('/settings/dsub-samples'); } catch (e) { return; }
+    keys.forEach(key => {
+      const input = $(`[data-key="${key}"]`, root);
+      const smp = _dsubSamples[key];
+      if (!input || !smp || input.parentElement.querySelector('[data-dsub-sample]')) return;
+      const box = document.createElement('details');
+      box.dataset.dsubSample = key;
+      box.style.cssText = 'margin-top:6px';
+      box.innerHTML = `<summary class="card-sub" style="cursor:pointer">📋 نمونه‌ی ربات برای این بخش</summary>
+        <div class="card-sub" style="margin:6px 0">قالب: ${esc(smp.format)}</div>
+        <pre class="mono" dir="auto" style="white-space:pre-wrap;margin:0 0 6px;padding:8px;border:1px dashed var(--border);border-radius:10px;max-height:180px;overflow:auto">${esc(smp.text)}</pre>
+        <button type="button" class="btn btn-ghost btn-sm" data-use-sample>استفاده از نمونه</button>`;
+      $('[data-use-sample]', box).addEventListener('click', () => {
+        const cur = String(input.value || '').trim();
+        if (cur && cur !== smp.text && !confirm('محتوای فعلی این فیلد با نمونه جایگزین شود؟')) return;
+        input.value = smp.text;
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        input.dispatchEvent(new Event('change', { bubbles: true }));
+      });
+      (input.closest('label.field') || input.parentElement).appendChild(box);
+    });
+  };
+  mount();
+}
+
+function bindSubMainAppEditors(root) {
+  $$('[data-main-app-editor]', root).forEach(box => {
+    if (box.dataset.bound) return;
+    box.dataset.bound = '1';
+    const ta = $('textarea[data-key="dsub_main_apps"]', box);
+    const rows = {};
+    $$('.ma-row', box).forEach(r => { rows[r.dataset.plat] = r; });
+    const clean = v => String(v || '').replace(/\|/g, '،').replace(/[\r\n]+/g, ' ').trim();
+    const fill = () => {
+      const seen = {};
+      String(ta.value || '').split('\n').forEach(line => {
+        const f = line.split('|').map(x => x.trim());
+        if (f.length < 5 || !rows[f[0].toLowerCase()]) return;
+        seen[f[0].toLowerCase()] = { n: f[1], d: f[2], add: f[3] === '-' ? '' : f[3], dl: f[4] === '-' ? '' : f[4] };
+      });
+      Object.keys(rows).forEach(pl => {
+        const v = seen[pl] || { n: '', d: '', add: '', dl: '' };
+        ['n', 'd', 'add', 'dl'].forEach(k => { $(`[data-ma="${k}"]`, rows[pl]).value = v[k]; });
+      });
+    };
+    let syncing = false;
+    const collect = () => {
+      const lines = [];
+      Object.keys(rows).forEach(pl => {
+        const g = k => clean($(`[data-ma="${k}"]`, rows[pl]).value);
+        const name = g('n');
+        if (!name) return;
+        lines.push([pl, name, g('d'), g('add') || '-', g('dl') || '-'].join('|'));
+      });
+      syncing = true;
+      ta.value = lines.join('\n');
+      ta.dispatchEvent(new Event('input', { bubbles: true }));
+      ta.dispatchEvent(new Event('change', { bubbles: true }));
+      syncing = false;
+    };
+    $$('[data-ma]', box).forEach(inp => inp.addEventListener('input', collect));
+    ta.addEventListener('input', () => { if (!syncing) fill(); });
+    fill();
+  });
+}
+
 function subPageSettingsHtml(s, opts = {}) {
   const val = k => s[k] ?? '';
   const field = (key, label, type='text', hint='') => `
@@ -15360,12 +15501,31 @@ function subPageSettingsHtml(s, opts = {}) {
       ${field('dsub_profile_title','عنوان پروفایل داخل اپ')}
       ${field('dsub_update_interval','فاصله بروزرسانی (ساعت)','number')}
       ${select('dsub_info_line','خط اول ساب',[['0','خاموش'],['1','روشن']])}
-      ${field('dsub_info_line_text','متن خط اول ساب')}
+      ${field('dsub_info_line_text','متن خط اول ساب','text','متغیرها: {username} نام کاربری، {volume} حجم باقی‌مانده، {used} مصرف، {total} حجم کل، {days} روز باقی‌مانده، {days_num} فقط عدد روز، {used_percent} درصد مصرف، {remaining_percent} درصد باقی‌مانده، {expire_date} تاریخ انقضا (شمسی)، {expire_date_en} تاریخ انقضا (میلادی)، {brand} نام فروشگاه. حداکثر ۱۲۰ نویسه.')}
       ${toggle('dsub_expired_placeholder','نمایش کانفیگ نمایشی برای سرویس پایان‌یافته')}
       ${area('dsub_expired_text','متن سرویس منقضی')}${area('dsub_limited_text','متن اتمام حجم')}
       ${field('dsub_cache_ttl','مدت کش (ثانیه)','number')}
       ${toggle('dsub_usage_sampling','ثبت نمونه مصرف')}${toggle('dsub_log_enabled','ثبت لاگ دسترسی')}
     </div></div>
+    <div class="card" style="margin-bottom:16px"><div class="card-head"><h3>⭐ نرم‌افزار اصلی</h3></div>
+      <p class="card-sub">نرم‌افزاری که بالای صفحه‌ی ساب به کاربر معرفی می‌شود و دکمه‌ی اصلی صفحه هم به آن وصل است. برای هر سیستم‌عامل جداگانه قابل تنظیم است؛ ردیف خالی یعنی همان برنامه‌ی پیشنهادی پیش‌فرض.</p>
+      <div class="form-grid">
+        ${toggle('dsub_main_app_show','نمایش کارت نرم‌افزار اصلی')}
+        ${field('dsub_main_app_title','عنوان کارت (پیش‌فرض: نرم‌افزار اصلی)')}
+      </div>
+      <div class="field" data-main-app-editor style="margin-top:10px">
+        ${SUB_MAIN_APP_PLATFORMS.map(([pl, label]) => `
+          <fieldset class="ma-row" data-plat="${pl}" style="border:1px solid var(--line, rgba(128,128,128,.3));border-radius:12px;padding:10px;margin:0 0 10px;display:grid;gap:8px;grid-template-columns:repeat(auto-fit,minmax(200px,1fr))">
+            <legend style="padding:0 6px;font-weight:700">${label}</legend>
+            <input class="input" data-ma="n" maxlength="40" placeholder="نام نرم‌افزار (خالی = پیش‌فرض)" aria-label="${label}: نام نرم‌افزار">
+            <input class="input" data-ma="dl" dir="ltr" placeholder="لینک دریافت: https://..." aria-label="${label}: لینک دریافت">
+            <input class="input" data-ma="d" maxlength="160" placeholder="توضیح نمایشی" aria-label="${label}: توضیح">
+            <input class="input" data-ma="add" dir="ltr" placeholder="پیشوند افزودن خودکار (اختیاری): myapp://add?url=" aria-label="${label}: پیشوند افزودن خودکار">
+          </fieldset>`).join('')}
+        <textarea class="input" data-key="dsub_main_apps" data-type="textarea" hidden>${esc(val('dsub_main_apps'))}</textarea>
+        <small class="card-sub">فقط یکی از «لینک دریافت» یا «پیشوند افزودن» کافی است. لینک دریافت باید با http یا https شروع شود.</small>
+      </div>
+    </div>
     <div class="card" style="margin-bottom:16px"><div class="card-head"><h3>📱 برنامه‌ها، سوالات و قالب HTML</h3></div>
       <div class="form-grid">
         ${area('dsub_faq','سوالات متداول (هر خط: سوال | جواب)',5)}
@@ -15499,6 +15659,8 @@ function bindSubPageColorPickers(root) {
 }
 
 function bindSubscriptionLivePreview(root) {
+  bindSubMainAppEditors(root);
+  bindSubSamples(root);
   bindDsubProfiles(root);
   const frame = $('#sub-page-preview-frame', root);
   if (!frame) return;
@@ -15517,6 +15679,7 @@ function bindSubscriptionLivePreview(root) {
     support: get('dsub_support_url') || '',
     footer: get('dsub_footer_text'),
     theme: get('dsub_theme') || 'auto', style: get('dsub_style') || 'minimal', accent: get('dsub_accent_color') || '#6366F1', secondary: get('dsub_secondary_color') || '#06B6D4', cardStyle: get('dsub_card_style') || 'rounded', density: get('dsub_density') || 'comfortable',
+    main: { show: get('dsub_main_app_show') !== '0', title: get('dsub_main_app_title'), raw: get('dsub_main_apps') },
     show: {
       configs: get('dsub_show_configs') !== '0', chart: get('dsub_show_chart') !== '0',
       qr: get('dsub_show_qr') !== '0', apps: get('dsub_show_apps') !== '0', faq: get('dsub_show_faq') !== '0'
