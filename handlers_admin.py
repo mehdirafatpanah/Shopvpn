@@ -4212,6 +4212,12 @@ def create_admin_router(db, is_main_bot: bool = True, bot_manager=None) -> Route
                 f"{order['custom_volume_gb']} گیگ | مبلغ: {order['final_price']:,}",
             ))
             try:
+                await asyncio.to_thread(
+                    db.reward_referrer_if_first_purchase, order["user_id"], int(order["base_price"] or order["final_price"] or 0)
+                )
+            except Exception:
+                logging.getLogger("handlers_admin").exception("پرداخت پورسانت کانفیگ شخصی ناموفق بود.")
+            try:
                 await send_telegram(bot, db, order["user_id"], "✅ کانفیگ شخصی شما ساخته شد!")
                 await deliver_config_to_user(
                     bot, order["user_id"], "کانفیگ شخصی",

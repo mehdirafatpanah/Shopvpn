@@ -3559,6 +3559,13 @@ def create_user_router(db, is_main_bot: bool = True, bot_manager=None) -> Router
             user_id, server["id"], result.username, volume_gb,
             duration_days, result.subscription_url, order_id=order_id, product_id=product_id,
         ))
+        try:
+            paid_order = await asyncio.to_thread(db.get_order, order_id)
+            await asyncio.to_thread(
+                db.reward_referrer_if_first_purchase, user_id, int((paid_order["base_price"] if paid_order else 0) or 0)
+            )
+        except Exception:
+            logging.getLogger("handlers_user").exception("پرداخت پورسانت کانفیگ شخصی ناموفق بود.")
         await message.answer(
             covered_text or db.get_text('handlers_user.auto_5f36061a', '✅ مبلغ سفارش شما به\u200cطور کامل از کیف پول پوشش داده شد.\nکانفیگ شما در پیام بعدی ارسال می\u200cشود 👇'),
             reply_markup=kb.menu_for_user(db, user_id, is_main_bot),
