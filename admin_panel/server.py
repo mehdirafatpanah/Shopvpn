@@ -684,6 +684,23 @@ def _build_assets_blocking():
         logger.exception("build_assets failed (panel keeps serving source files)")
 
 
+def _ensure_ssl_autorenew_blocking() -> bool:
+    script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "deploy", "ensure-ssl-autorenew.sh")
+    if not os.path.isfile(script) or not shutil.which("certbot"):
+        return False
+    try:
+        res = subprocess.run(["bash", script], capture_output=True, text=True, timeout=60)
+    except Exception:
+        logger.exception("ensure_ssl_autorenew failed")
+        return False
+    return res.returncode == 0
+
+
+@app.on_event("startup")
+async def _ensure_ssl_autorenew_on_startup():
+    asyncio.get_running_loop().run_in_executor(None, _ensure_ssl_autorenew_blocking)
+
+
 @app.on_event("startup")
 async def _auto_build_assets():
     # هر بار که پنل بالا می‌آید (ری‌استارت یا آپدیت)، اگر build با سورس نمی‌خواند در
@@ -3893,6 +3910,7 @@ def api_user_custom_configs(tg_id: int, admin=Depends(get_current_admin)):
             "id": c["id"],
             "username": c["username"],
             "display_name": c["display_name"] or c["username"],
+            "product_name": (c["product_label"] if "product_label" in c.keys() else None) or None,
             "volume_gb": c["volume_gb"],
             "duration_days": c["duration_days"],
             "subscription_url": c["subscription_url"],
@@ -4080,6 +4098,81 @@ async def api_admin_custom_config_transfer(custom_config_id: int, body: AdminSvc
     await notify_user(target_id, f"📦 یک کانفیگ («{label}») از طرف مدیریت به حساب شما منتقل شد.\n"
                                   "برای مشاهده، حساب کاربری ← سرویس‌ها و سفارش‌های من را ببینید.")
     return {"status": "ok"}
+
+
+class AdminSvcMigrateBody(BaseModel):
+    dest_id: int = 0
+    product_kind: str = ""
+    product_id: int = 0
+    notify_users: bool = True
+    disable_old: bool = False
+
+
+@app.get("/api/custom-configs/{custom_config_id}/panel-targets")
+async def api_admin_custom_config_panel_targets(custom_config_id: int, admin=Depends(require_permission("users")),
+                                                _t=Depends(require_full_access_tenant)):
+    cc = _admin_get_custom_config_or_404(custom_config_id)
+    if cc["source"] == "test":
+        raise HTTPException(403, tr("این قابلیت برای کانفیگ تست در دسترس نیست."))
+    current = int(cc["panel_server_id"] or 0)
+    servers = await asyncio.to_thread(db.get_panel_servers, True)
+    return {
+        "current_id": current,
+        "destinations": [{"id": s["id"], "name": s["name"],
+                          "type_label": PANEL_TYPE_LABELS.get(s["panel_type"], s["panel_type"])}
+                         for s in servers if int(s["id"]) != current],
+        "products": await asyncio.to_thread(db.pm_dest_products),
+    }
+
+
+@app.post("/api/custom-configs/{custom_config_id}/migrate-panel")
+async def api_admin_custom_config_migrate_panel(custom_config_id: int, body: AdminSvcMigrateBody,
+                                                admin=Depends(require_permission("users")),
+                                                _t=Depends(require_full_access_tenant)):
+    import panel_migration as pm
+    cc = _admin_get_custom_config_or_404(custom_config_id)
+    if cc["source"] == "test":
+        raise HTTPException(403, tr("این قابلیت برای کانفیگ تست در دسترس نیست."))
+    opts = pm.Options(notify_users=body.notify_users, retarget_sales=False, disable_old=body.disable_old)
+    product, dest_id = None, int(body.dest_id or 0)
+    if body.product_id:
+        product = await asyncio.to_thread(db.pm_resolve_product, body.product_kind, body.product_id)
+        if not product or not product["panel_id"]:
+            raise HTTPException(400, tr("محصول مقصد پیدا نشد یا به پنلی وصل نیست."))
+        product["kind"] = body.product_kind
+        dest_id = int(product["panel_id"])
+    if not dest_id:
+        raise HTTPException(400, tr("پنل یا محصول مقصد را انتخاب کنید."))
+    if product and dest_id == int(cc["panel_server_id"] or 0):
+        await asyncio.to_thread(db.pm_apply_product, cc["id"], body.product_kind, product["id"], product["name"])
+        label = cc["display_name"] or cc["username"]
+        await asyncio.to_thread(db.log_admin_action, admin["id"], "custom_config_panel_migration",
+                                f"محصول سرویس «{label}» به «{product['name']}» تغییر کرد (همان پنل، پنل وب)",
+                                "user", cc["user_id"])
+        return {"status": "ok", "source_name": None, "dest_name": None, "product_name": product["name"],
+                "notified": 0, "estimated": False}
+    bot = None
+    token = _bot_token()
+    if opts.notify_users and token:
+        from aiogram import Bot
+        bot = Bot(token=token)
+    try:
+        report = await pm.migrate_single(db, cc["id"], dest_id, opts, bot=bot, admin_id=admin["id"], product=product)
+    finally:
+        if bot is not None:
+            try:
+                await bot.session.close()
+            except Exception:
+                pass
+    if not report.get("ok"):
+        raise HTTPException(409, report.get("error") or tr("انتقال ناموفق بود."))
+    label = cc["display_name"] or cc["username"]
+    await asyncio.to_thread(db.log_admin_action, admin["id"], "custom_config_panel_migration",
+                            f"سرویس «{label}» از «{report['source_name']}» به «{report['dest_name']}»"
+                            + (f" (محصول «{report['product_name']}»)" if report.get("product_name") else "")
+                            + " منتقل شد (پنل وب)",
+                            "user", cc["user_id"])
+    return {"status": "ok", **{k: report.get(k) for k in ("source_name", "dest_name", "product_name", "notified", "estimated")}}
 
 
 @app.get("/api/custom-configs/{custom_config_id}/history")
@@ -4452,6 +4545,7 @@ async def api_admin_custom_config_detail(custom_config_id: int, admin=Depends(ge
         "order_id": cc["order_id"] if "order_id" in keys else None,
         "start_on_first_use": bool(cc["start_on_first_use"]) if "start_on_first_use" in keys else False,
         "panel_name": server["name"] if server else None,
+        "product_name": (cc["product_label"] if "product_label" in keys else None) or None,
         "subscription_url": cc["subscription_url"],
         "dsub_enabled": False, "dsub_link": None,
         "in_quota_pool": False, "usage": None, "usage_error": None,
@@ -10091,8 +10185,9 @@ async def api_links_ssl_issue(body: SSLIssueBody, admin=Depends(require_permissi
     output = ((proc.stdout or "") + "\\n" + (proc.stderr or ""))[-10000:]
     if proc.returncode != 0:
         raise HTTPException(502, "صدور گواهی ناموفق بود:\\n" + output)
+    autorenew = await asyncio.to_thread(_ensure_ssl_autorenew_blocking)
     db.log_admin_action(admin["id"], "ssl_certificate_issued", f"گواهی SSL برای {domain} صادر شد (پنل وب)", "setting", "ssl")
-    return {"ok": True, "output": output}
+    return {"ok": True, "output": output, "autorenew": autorenew}
 
 @app.post("/api/links-ssl/renew")
 async def api_links_ssl_renew(admin=Depends(require_permission("settings"))):
@@ -10141,7 +10236,8 @@ def api_settings(admin=Depends(require_permission("settings"))):
         k = _DELIVERY_TPL_PREFIX + pk
         if not str(values.get(k) or "").strip():
             values[k] = default_delivery_template(pk)
-    return values
+    import dedicated_sub as _ds
+    return _ds.with_prefill(values)
 
 
 # ------------------------------------------ socat / فوروارد پورت آدرس‌ها --
@@ -10365,7 +10461,7 @@ def api_dsp_settings_get(profile_id: int, admin=Depends(require_permission("sett
     prof = ds.get_profile(db, profile_id)
     if not prof:
         raise HTTPException(404, "ساب پیدا نشد.")
-    return {"settings": ds.all_settings(db, prof), "central": ds.all_settings(db),
+    return {"settings": ds.with_prefill(ds.all_settings(db, prof)), "central": ds.with_prefill(ds.all_settings(db)),
             "own_keys": sorted(k for k in (prof["settings"] or {}) if k in ds.PROFILE_SETTING_KEYS)}
 
 
@@ -10389,6 +10485,9 @@ def api_dsp_settings_put(profile_id: int, body: DspSettingsBody, admin=Depends(r
             raise HTTPException(400, "رنگ نامعتبر است؛ کد HEX شش‌رقمی مثل #6366F1 لازم است.")
         if key != "dsub_custom_template" and len(value) > 420000:
             raise HTTPException(400, "مقدار بیش از حد بزرگ است.")
+        value, _errs = ds.canonical_prefill(key, value)
+        if _errs:
+            raise HTTPException(400, "؛ ".join(_errs[:3]))
         clean[key] = value
     own = ds.merge_profile_settings(prof["settings"], clean, body.reset)
     db.dsp_set_settings(profile_id, own)
@@ -10485,6 +10584,7 @@ server {{
             raise HTTPException(502, "صدور گواهی ناموفق بود (DNS و باز بودن پورت ۸۰ را چک کن):\n" + out)
     except subprocess.TimeoutExpired:
         raise HTTPException(504, "مهلت صدور گواهی تمام شد؛ بعداً دوباره امتحان کن.")
+    await asyncio.to_thread(_ensure_ssl_autorenew_blocking)
     status = "issued " + datetime.utcnow().strftime("%Y-%m-%d")
     db.dsp_update(profile_id, ssl_status=status, enabled=True if body.enable else None)
     db.log_admin_action(admin["id"], "dsub_profile_ssl", f"SSL ساب «{prof['name']}» ({domain}) صادر شد", "setting", f"dsub:{profile_id}")
@@ -10540,6 +10640,12 @@ async def api_sub_page_template_chunk(
         target = "dsub_custom_template"
     db.log_admin_action(admin["id"], "setting_change", f"dsub_custom_template=<{len(text)} chars> (آپلود تکه‌ای - {admin['username']})", "setting", target)
     return {"ok": True, "done": True, "chars": len(text)}
+
+
+@app.get("/api/settings/dsub-samples")
+def api_dsub_samples(admin=Depends(get_current_admin)):
+    import dedicated_sub as ds
+    return ds.samples()
 
 
 @app.get("/api/settings/sub-page-preview")
@@ -10615,6 +10721,11 @@ def api_set_setting(body: SettingBody, admin=Depends(require_permission("setting
                 assert isinstance(_o, dict) and str(_o.get("p", "")).isdigit() and str(_o.get("n", "")).strip()
         except Exception:
             raise HTTPException(400, "فرمت نامعتبر است: هر کشور باید پیش‌شماره‌ی عددی و نام داشته باشد")
+    if body.key in ("dsub_faq", "dsub_custom_apps", "dsub_apps_rec", "dsub_main_apps"):
+        import dedicated_sub as _ds
+        body.value, _errs = _ds.canonical_prefill(body.key, body.value)
+        if _errs:
+            raise HTTPException(400, "؛ ".join(_errs[:3]))
     _tpl_default = _delivery_tpl_default(body.key)
     if _tpl_default is not None:
         if len(body.value or "") > 3500:
@@ -11423,6 +11534,36 @@ class TestPlanBody(BaseModel):
     base_users: int = 0
     extra_user_price: int = 0
     max_users: int = 0
+    emoji: Optional[str] = None      # None=بدون تغییر؛ ""=پیش‌فرض سراسری؛ "-"=بدون ایموجی
+    btn_style: Optional[str] = None  # None=بدون تغییر؛ ""=پیش‌فرض؛ primary/success/danger
+
+
+class MoveBody(BaseModel):
+    direction: str  # "up" یا "down"
+
+
+def _btn_emoji_checked(raw: Optional[str]) -> Optional[str]:
+    """ایموجی دکمه‌ی محصول تست/هدیه: None=دست‌نخورده، ""=پیش‌فرض، "-"=بدون ایموجی، وگرنه خود ایموجی."""
+    if raw is None:
+        return None
+    text = str(raw).strip()
+    if not text:
+        return ""
+    import emoji_prefs
+    ok, value = emoji_prefs.parse_input(text)
+    if not ok:
+        raise HTTPException(400, tr("ایموجی نامعتبر است (حداکثر ۱۶ کاراکتر)."))
+    return value
+
+
+def _btn_style_checked(raw: Optional[str]) -> Optional[str]:
+    """رنگ دکمه: None=دست‌نخورده، ""=پیش‌فرض، یا یکی از primary/success/danger."""
+    if raw is None:
+        return None
+    text = str(raw).strip()
+    if text not in ("", "primary", "success", "danger"):
+        raise HTTPException(400, tr("رنگ دکمه نامعتبر است."))
+    return text
 
 
 @app.get("/api/settings/test-config")
@@ -11480,6 +11621,8 @@ def _serialize_test_plan(p) -> dict:
         "base_users": p["base_users"] or 0,
         "extra_user_price": p["extra_user_price"] or 0,
         "max_users": p["max_users"] or 0,
+        "emoji": (p["emoji"] if "emoji" in p.keys() else "") or "",
+        "btn_style": (p["btn_style"] if "btn_style" in p.keys() else "") or "",
     }
 
 
@@ -11564,6 +11707,8 @@ async def _test_plan_provision_spec(body: TestPlanBody, admin) -> dict:
         "base_users": base_users, "extra_user_price": extra_user_price, "max_users": max_users,
         "extra_panel_ids": extra_panels, "extra_ssh_node_ids": extra_nodes,
         "extra_panel_target_configs": extra_panel_target_configs,
+        **{k: v for k, v in (("emoji", _btn_emoji_checked(body.emoji)),
+                              ("btn_style", _btn_style_checked(body.btn_style))) if v is not None},
     }
 
 
@@ -11585,7 +11730,10 @@ def api_list_test_plans(admin=Depends(require_permission("settings"))):
 @app.post("/api/test-config/plans")
 async def api_create_test_plan(body: TestPlanBody, admin=Depends(require_permission("settings"))):
     spec = await _test_plan_provision_spec(body, admin)
+    look = {k: spec.pop(k) for k in ("emoji", "btn_style") if k in spec}
     plan_id = db.create_test_config_plan(**spec)
+    if look:
+        db.update_test_config_plan(plan_id, **look)
     db.log_admin_action(admin["id"], "test_plan_create", f"پلن «{body.name}» (پنل وب)", "test_config_plan", str(plan_id))
     return _serialize_test_plan(db.get_test_config_plan(plan_id))
 
@@ -11609,6 +11757,18 @@ def api_toggle_test_plan(plan_id: int, admin=Depends(require_permission("setting
     return _serialize_test_plan(db.get_test_config_plan(plan_id))
 
 
+@app.post("/api/test-config/plans/{plan_id}/move")
+def api_move_test_plan(plan_id: int, body: MoveBody, admin=Depends(require_permission("settings"))):
+    """جابه‌جایی پلن تست در فهرست؛ ربات و مینی‌اپ پلن‌ها را به همین ترتیب به کاربر نشان می‌دهند."""
+    if body.direction not in ("up", "down"):
+        raise HTTPException(400, tr("جهت جابه‌جایی نامعتبر است."))
+    if not db.get_test_config_plan(plan_id):
+        raise HTTPException(404, tr("این پلن یافت نشد."))
+    db.move_test_config_plan(plan_id, body.direction)
+    db.log_admin_action(admin["id"], "test_plan_move", f"پلن #{plan_id} ({body.direction}) (پنل وب)", "test_config_plan", str(plan_id))
+    return [_serialize_test_plan(p) for p in db.get_test_config_plans()]
+
+
 @app.delete("/api/test-config/plans/{plan_id}")
 def api_delete_test_plan(plan_id: int, admin=Depends(require_permission("settings"))):
     if not db.get_test_config_plan(plan_id):
@@ -11626,6 +11786,8 @@ class WelcomeGiftOptionBody(BaseModel):
     product_id: int
     volume_gb: str = ""
     days: str = ""
+    emoji: Optional[str] = None
+    btn_style: Optional[str] = None
 
 
 class WelcomeGiftResendBody(BaseModel):
@@ -11662,6 +11824,8 @@ def _wgift_checked_option(body: WelcomeGiftOptionBody) -> dict:
         "title": title[:60], "product_id": int(body.product_id),
         "volume_gb": _wgift_amount(body.volume_gb, tr("حجم")),
         "days": _wgift_amount(body.days, tr("مدت")),
+        "emoji": _btn_emoji_checked(body.emoji),
+        "btn_style": _btn_style_checked(body.btn_style),
     }
 
 
@@ -11676,6 +11840,8 @@ def _serialize_wgift_option(o: dict) -> dict:
         "panel_server_name": server["name"] if server else None,
         "volume_gb": o["volume_gb"], "days": o["days"],
         "is_active": bool(o["is_active"]),
+        "emoji": o.get("emoji") or "",
+        "btn_style": o.get("btn_style") or "",
     }
 
 
@@ -11719,6 +11885,19 @@ def api_toggle_welcome_gift_option(option_id: int, admin=Depends(require_permiss
     db.toggle_welcome_gift_option(option_id)
     db.log_admin_action(admin["id"], "welcome_gift_option_toggle", f"گزینه #{option_id} (پنل وب)", "welcome_gift_option", str(option_id))
     return _serialize_wgift_option(db.get_welcome_gift_option(option_id))
+
+
+@app.post("/api/welcome-gift/options/{option_id}/move")
+def api_move_welcome_gift_option(option_id: int, body: MoveBody, admin=Depends(require_permission("settings"))):
+    """جابه‌جایی گزینه‌ی هدیه در فهرست؛ ربات گزینه‌ها را به همین ترتیب به کاربر نشان می‌دهد."""
+    _wgift_guard(admin)
+    if body.direction not in ("up", "down"):
+        raise HTTPException(400, tr("جهت جابه‌جایی نامعتبر است."))
+    if not db.get_welcome_gift_option(option_id):
+        raise HTTPException(404, tr("این گزینه یافت نشد."))
+    db.move_welcome_gift_option(option_id, body.direction)
+    db.log_admin_action(admin["id"], "welcome_gift_option_move", f"گزینه #{option_id} ({body.direction}) (پنل وب)", "welcome_gift_option", str(option_id))
+    return [_serialize_wgift_option(o) for o in db.list_welcome_gift_options()]
 
 
 @app.delete("/api/welcome-gift/options/{option_id}")
