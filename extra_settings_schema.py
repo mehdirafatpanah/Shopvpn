@@ -99,6 +99,16 @@ def _default_setting(key: str, fallback: str = "") -> str:
     return str(DEFAULT_SETTINGS.get(key, fallback))
 
 
+def _wallet_topup_prompt_key() -> str:
+    from db.constants import WALLET_TOPUP_PROMPT_KEY
+    return WALLET_TOPUP_PROMPT_KEY
+
+
+def _wallet_topup_prompt_default() -> str:
+    from db.constants import WALLET_TOPUP_PROMPT_DEFAULT
+    return WALLET_TOPUP_PROMPT_DEFAULT
+
+
 _AI_PROVIDER_OPTIONS = [
     ["auto", "🤖 خودکار (همه ارائه‌دهنده‌های تنظیم‌شده)"],
     ["gemini", "🔷 فقط Gemini"],
@@ -247,6 +257,12 @@ EXTRA_SETTINGS_GROUPS: List[Dict[str, Any]] = [
             _b("wallet_show_transfer", "دکمه‌ی «انتقال موجودی به کاربر دیگر»", "1"),
             _n("topup_cashback_percent", "کش‌بک شارژ کیف پول (٪)", "0", min=0, max=100),
             _n("renewal_cashback_percent", "کش‌بک تمدید سرویس (٪)", "0", min=0, max=100),
+            {**_ta(_wallet_topup_prompt_key(), "متن پیام «مبلغ شارژ کیف پول»", _wallet_topup_prompt_default(),
+                   "این متن وقتی کاربر روی «شارژ کیف پول» می‌زند و ربات مبلغ را می‌پرسد نمایش داده می‌شود. "
+                   "جاینگهدارها: {min_topup} = حداقل مبلغ شارژ (خودکار عدد می‌شود) و {cap_line} = سطر سقف موجودی کیف پول "
+                   "(فقط وقتی سقف موجودی فعال باشد نمایش داده می‌شود؛ اگر ننویسید، خودکار به انتهای متن اضافه می‌شود). "
+                   "خالی بگذارید یا همان متن پیش‌فرض را نگه دارید تا متن پیش‌فرض (با ترجمه‌ی خودکار) استفاده شود."),
+             "maxlen": 1000},
         ],
     },
     {
@@ -518,6 +534,11 @@ EXTRA_SETTINGS_GROUPS: List[Dict[str, Any]] = [
              "maxlen": 8000},
             _t("dsub_apps_hidden", "برنامه‌های مخفی‌شده (مثل ios:Streisand,android:v2rayNG)", ""),
             _t("dsub_apps_rec", "برنامه‌ی پیشنهادی هر سیستم‌عامل (مثل ios:Hiddify,android:v2rayNG)", ""),
+            _b("dsub_main_app_show", "نمایش کارت «نرم‌افزار اصلی» در صفحه‌ی ساب", "1"),
+            _t("dsub_main_app_title", "عنوان کارت نرم‌افزار اصلی", "نرم‌افزار اصلی"),
+            {**_ta("dsub_main_apps", "نرم‌افزار اصلی هر سیستم‌عامل (هر خط: سیستم‌عامل|نام|توضیح|پیشوند افزودن|لینک دانلود)", "",
+                   "برای هر سیستم‌عامل حداکثر یک خط. خالی = برنامه‌ی پیشنهادی همان سیستم‌عامل. برای نداشتن پیشوند یا لینک بنویس - ."),
+             "maxlen": 2000},
         ],
     },
     # ----- مرحله ۵: تنظیمات دستیار هوش مصنوعی (قبلاً فقط ربات و فرم‌های اپ اندروید) -----
@@ -643,6 +664,12 @@ EXTRA_SETTINGS_GROUPS: List[Dict[str, Any]] = [
             _n("churn_offer_expiry_hours", "اعتبار کد (ساعت)", "72", min=1),
             _n("churn_offer_cooldown_days", "فاصله بین دو پیشنهاد به یک کاربر (روز)", "30", min=1),
             _n("churn_offer_max_per_run", "سقف پیشنهاد در هر اجرا", "20", min=1),
+        ],
+    },
+    {
+        "id": "bot_slash_menu", "title": "⌨️ منوی دستورهای «/»", "web": False, "mini": False, "bot": True,
+        "fields": [
+            _b("bot_slash_menu_enabled", "نمایش منوی دستورهای «/» در تلگرام", "1"),
         ],
     },
     {
@@ -888,6 +915,14 @@ def _cross_check(values: Dict[str, str], db) -> None:
     if "churn_offer_discount_percent" in values or "churn_offer_max_discount_percent" in values:
         if float(cur("churn_offer_discount_percent")) > float(cur("churn_offer_max_discount_percent")):
             raise SettingsValidationError("درصد تخفیف پایه نمی‌تواند از سقف تخفیف بیشتر باشد.")
+    if "dsub_main_apps" in values and values["dsub_main_apps"].strip():
+        import dedicated_sub as _ds
+        _main, _main_errors = _ds.parse_main_apps(values["dsub_main_apps"])
+        if _main_errors:
+            raise SettingsValidationError("؛ ".join(_main_errors[:3]))
+        values["dsub_main_apps"] = "\n".join(_ds._app_line(p, _main[p]) for p in _ds.PLATFORMS if p in _main)
+    if "dsub_main_app_title" in values and len(values["dsub_main_app_title"]) > 60:
+        raise SettingsValidationError("عنوان کارت نرم‌افزار اصلی حداکثر ۶۰ نویسه است.")
     if any(k in values for k in ("dsub_faq", "dsub_custom_apps", "dsub_apps_hidden", "dsub_apps_rec")):
         import dedicated_sub as _ds
         if values.get("dsub_faq", "").strip():

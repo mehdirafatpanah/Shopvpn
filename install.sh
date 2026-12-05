@@ -242,6 +242,7 @@ NGXEOF
                 echo "$(L "🔐 دریافت گواهی SSL (Let's Encrypt)..." "🔐 Getting an SSL certificate (Let's Encrypt)...")"
                 if sudo certbot --nginx -d "$WEBHOOK_DOMAIN" --non-interactive --agree-tos \
                     --register-unsafely-without-email --redirect; then
+                    [ -f "$INSTALL_DIR/deploy/ensure-ssl-autorenew.sh" ] && sudo bash "$INSTALL_DIR/deploy/ensure-ssl-autorenew.sh" >/dev/null 2>&1
                     WEBHOOK_SECRET_VAL=$(python3 -c "import secrets; print(secrets.token_hex(24))")
                     cat >> "$INSTALL_DIR/.env" <<EOF
 BOT_MODE=webhook

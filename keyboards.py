@@ -1907,6 +1907,10 @@ ADMIN_PANEL_ITEMS = [
     ("adm_xs_support_texts", "💬 متن‌های پشتیبانی و راهنمای پرداخت", "adm_xs_g:support_texts"),
     ("adm_xs_parity_extra", "🧮 نرخ دلار دستی و رد خودکار رسید", "adm_xs_g:parity_extra"),
     ("adm_xs_monitoring", "📡 گزارش‌ها و پایش سرورها", "adm_xs_g:report_and_server_monitoring"),
+    ("adm_xs_bot_profile", "🪪 پروفایل ربات (توضیحات قبل از استارت)", "adm_xs_g:bot_profile"),
+    ("adm_xs_free_test", "🧪 تنظیمات کانفیگ تست رایگان", "adm_xs_g:free_test"),
+    ("adm_xs_slash_menu", "⌨️ منوی دستورهای «/»", "adm_xs_g:bot_slash_menu"),
+    ("adm_xs_ai_buy_guide", "🛒 دستیار هوشمند خرید", "adm_xs_g:ai_buy_guide"),
     ("adm_set_plisio", "🪙 تنظیم درگاه کریپتو (Plisio)", "adm_set_plisio"),
     ("adm_set_abangateway", "💳 تنظیم درگاه آبان گیت وی", "adm_set_abangateway"),
     ("adm_set_blupal", "💳 تنظیم درگاه بلوپال", "adm_set_blupal"),
@@ -1936,7 +1940,6 @@ ADMIN_PANEL_ITEMS = [
     ("adm_season_quiz", "🏆 فصل رقابتی و کوییز", "ssq_adm"),
     ("adm_engage", "🎁 صندوق شانس و پیشرفت", "eng_adm"),
     ("adm_spam_settings", "🛡 ضداسپم کاربران", "adm_spam_settings"),
-    ("adm_extra_settings", "🧩 تنظیمات تکمیلی (متن‌ها و گزینه‌ها)", "adm_xs"),
     ("adm_gswitch", "🔌 سوئیچ سراسری ربات (خاموش/روشن)", "adm_gswitch"),
     ("adm_update", "🔄 آپدیت پروژه", "adm_update"),
     ("adm_dsub", "🔗 ساب مرکزی (دامنه، صفحه‌ی وب، اپ‌ها)", "adm_dsub"),
@@ -1976,7 +1979,7 @@ ADMIN_HUBS = [
         ("کارهای امروز", ["adm_pending_orders", "adm_order_surveys"]),
         ("کاتالوگ", [
             "adm_categories", "adm_products", "adm_add_configs", "adm_random_cfg",
-            "adm_test_menu", "adm_custom_config_settings", "adm_renewal_pricing",
+            "adm_test_menu", "adm_xs_free_test", "adm_custom_config_settings", "adm_renewal_pricing",
         ]),
         ("قیمت و تخفیف", ["adm_discounts_menu"]),
         ("موجودی و تحویل", ["adm_stock_alert_settings", "adm_delivery_settings"]),
@@ -2033,10 +2036,10 @@ ADMIN_HUBS = [
             "adm_ticket_departments", "adm_set_support_contact", "adm_xs_support_texts",
             "adm_business_settings", "adm_userbot",
         ]),
-        ("هوش مصنوعی", ["adm_ai_support_settings", "adm_ai_agents", "adm_ai_admin_chat", "adm_xs_ai_general"]),
+        ("هوش مصنوعی", ["adm_ai_support_settings", "adm_ai_agents", "adm_ai_admin_chat", "adm_xs_ai_general", "adm_xs_ai_buy_guide"]),
     ]),
     ("appearance", "🎨 ظاهر و زبان ربات", [
-        ("منو و دکمه‌ها", ["adm_main_menu_settings", "adm_edit_buttons", "adm_account_settings"]),
+        ("منو و دکمه‌ها", ["adm_main_menu_settings", "adm_edit_buttons", "adm_account_settings", "adm_xs_bot_profile", "adm_xs_slash_menu"]),
         ("رنگ‌ها", ["adm_panel_colors_menu", "adm_buyflow_colors_menu"]),
         ("زبان", ["adm_lang_settings", "adm_translation_settings"]),
     ]),
@@ -2045,7 +2048,7 @@ ADMIN_HUBS = [
         ("ادمین و امنیت", ["adm_admins_menu", "adm_spam_settings"]),
         ("سیستم", [
             "adm_backup_menu", "adm_update", "adm_gswitch", "adm_report_group",
-            "adm_xs_monitoring", "adm_extra_settings",
+            "adm_xs_monitoring",
         ]),
     ]),
 ]
@@ -2068,6 +2071,10 @@ ADMIN_XS_GROUP_ITEMS = {
     "support_texts": "adm_xs_support_texts",
     "parity_extra": "adm_xs_parity_extra",
     "report_and_server_monitoring": "adm_xs_monitoring",
+    "bot_profile": "adm_xs_bot_profile",
+    "free_test": "adm_xs_free_test",
+    "bot_slash_menu": "adm_xs_slash_menu",
+    "ai_buy_guide": "adm_xs_ai_buy_guide",
 }
 
 # دو آیتم زیر واقعی نیستند (منوی رنگ‌بندی هستند نه اکشن مستقیم) اما برای اینکه
@@ -2119,15 +2126,9 @@ def _is_volume_credit_owner(db) -> bool:
     return result
 
 
-def _unmapped_xs_groups() -> list:
-    return [g for g in _xs_search_groups() if g["id"] not in ADMIN_XS_GROUP_ITEMS]
-
-
 def _is_item_visible(db, key: str, is_main_bot: bool) -> bool:
     # is_main_bot = بات اصلی واقعی؛ full = بات اصلی یا نمایندگی کامل (کپی ۹۹٪ بات اصلی)
     full = bool(db.is_full_access_bot(is_main_bot))
-    if key == "adm_extra_settings":
-        return bool(_unmapped_xs_groups())
     if key == "adm_my_volume":
         # فقط داخل بات اختصاصی نمایندگی VIP (اعتبار حجمی)؛ نه بات اصلی، نه طلایی
         return (not is_main_bot) and _is_volume_credit_owner(db)
@@ -3073,7 +3074,7 @@ def user_full_stats_kb(tg_id: int, is_blocked: bool = False) -> InlineKeyboardMa
             text=tr("✅ آنبلاک کاربر") if is_blocked else tr("🚫 بلاک کاربر"),
             callback_data=f"adm_user_toggleblock:{tg_id}",
         )],
-        [InlineKeyboardButton(text=tr("⬅️ بازگشت"), callback_data="adm_stats")],
+        [InlineKeyboardButton(text=tr("⬅️ بازگشت"), callback_data="adm_cat:management")],
     ])
 
 
@@ -3954,6 +3955,7 @@ def admin_forcejoin_menu_kb(db) -> InlineKeyboardMarkup:
     rows += [
         [InlineKeyboardButton(text=tr("➕ افزودن کانال"), callback_data="adm_forcejoin_set_channel")],
         [InlineKeyboardButton(text=toggle_text, callback_data="adm_forcejoin_toggle")],
+        [InlineKeyboardButton(text=tr("🔍 تست دسترسی ربات به کانال‌ها"), callback_data="adm_forcejoin_check")],
         [InlineKeyboardButton(text=tr("⬅️ بازگشت"), callback_data="adm_cat:marketing")],
     ]
     return InlineKeyboardMarkup(inline_keyboard=rows)
@@ -5122,12 +5124,27 @@ def test_plan_pick_kb(plans, db=None) -> InlineKeyboardMarkup:
     rows = []
     for p in plans:
         emoji = emoji_prefs.test_plan_emoji(db, p) if db is not None else "🧪"
+        style = emoji_prefs.button_style(p)
         rows.append([InlineKeyboardButton(
             text=emoji_prefs.with_emoji(emoji, f"{p['name']} ({format_plan_amount(p)})"),
             callback_data=f"user_test_plan:{p['id']}",
+            style=style or None,
         )])
     back_text = db.get_setting("btn_buy_back_text", "⬅️ بازگشت") if db is not None else tr("⬅️ بازگشت")
     rows.append([InlineKeyboardButton(text=back_text, callback_data="back_main")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def welcome_gift_pick_kb(choices, back_callback: str, back_text: str = "") -> InlineKeyboardMarkup:
+    """برای کاربر نهایی: انتخاب بین چند اشتراک هدیه؛ به ترتیب ذخیره‌شده‌ی مدیر، با ایموجی و رنگ هر گزینه."""
+    rows = []
+    for c in choices:
+        rows.append([InlineKeyboardButton(
+            text=emoji_prefs.with_emoji(emoji_prefs.wgift_option_emoji(c), str(c["title"]))[:60],
+            callback_data=f"wg_pick:{int(c['id'])}",
+            style=emoji_prefs.button_style(c) or None,
+        )])
+    rows.append([InlineKeyboardButton(text=back_text or tr("⬅️ بازگشت"), callback_data=back_callback)])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 

@@ -15,13 +15,13 @@ from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
+import bot_commands
 import bot_profile
 import extra_settings_schema as xs
 import keyboards as kb
 from i18n import tr
 
 SURFACE = "bot"
-ENTRY_CB = "adm_xs"
 _BTN_LIMIT = 44
 
 
@@ -95,17 +95,7 @@ def _bounds(field):
     return ""
 
 
-def register(router: Router, db, senior_admin_only, deny_mid, replace_admin_view):
-
-    def _groups_view():
-        rows = [
-            [_btn(tr(g["title"]), f"adm_xs_g:{g['id']}")]
-            for g in _groups()
-            if not g.get("bot_hidden_in_list") and g["id"] not in kb.ADMIN_XS_GROUP_ITEMS
-        ]
-        rows.append([_btn(tr("⬅️ بازگشت"), "adm_cat:management")])
-        text = tr("🧩 تنظیمات تکمیلی\n\nیک گروه را انتخاب کن. همین گزینه‌ها در مینی‌اپ هم هستند.")
-        return text, _kb(rows)
+def register(router: Router, db, senior_admin_only, deny_mid, replace_admin_view, is_main_bot: bool = True):
 
     def _group_view(group, note=""):
         lines = [note, ""] if note else []
@@ -121,7 +111,7 @@ def register(router: Router, db, senior_admin_only, deny_mid, replace_admin_view
                 rows.append([_btn("✏️ " + _short(tr(f["label"])), f"adm_xs_e:{group['id']}:{i}")])
         mapped_item = kb.ADMIN_XS_GROUP_ITEMS.get(group["id"])
         hub = kb.admin_hub_of_item(db, mapped_item) if mapped_item else None
-        back = group.get("bot_back") or (f"adm_cat:{hub}" if hub else ENTRY_CB)
+        back = group.get("bot_back") or (f"adm_cat:{hub}" if hub else "adm_cat:management")
         rows.append([_btn(tr("⬅️ بازگشت"), back)])
         return "\n".join(lines), _kb(rows)
 
@@ -134,19 +124,12 @@ def register(router: Router, db, senior_admin_only, deny_mid, replace_admin_view
     async def _save(user_id, key, value, detail, bot=None):
         changed = await asyncio.to_thread(xs.save_values, db, SURFACE, {key: value})
         await _log(user_id, key, detail)
+        if bot is not None and "bot_slash_menu_enabled" in (changed or ()):
+            await bot_commands.sync_commands(bot, db, is_main_bot)
         if bot is not None and bot_profile.has_profile_keys(changed):
             res = await bot_profile.apply_profile(bot.token, db)
             return res
         return None
-
-    @router.callback_query(F.data == ENTRY_CB)
-    async def cb_xs_menu(call: CallbackQuery, state: FSMContext):
-        if not senior_admin_only(call.from_user.id):
-            return await deny_mid(call)
-        await state.clear()
-        text, markup = _groups_view()
-        await replace_admin_view(call, text, reply_markup=markup)
-        await call.answer()
 
     @router.callback_query(F.data.startswith("adm_xs_g:"))
     async def cb_xs_group(call: CallbackQuery, state: FSMContext):
@@ -171,7 +154,7 @@ def register(router: Router, db, senior_admin_only, deny_mid, replace_admin_view
             return await call.answer()
         new = "0" if _current(db, field).strip() == "1" else "1"
         try:
-            await _save(call.from_user.id, field["key"], new, "روشن" if new == "1" else "خاموش")
+            await _save(call.from_user.id, field["key"], new, "روشن" if new == "1" else "خاموش", bot=call.bot)
         except xs.SettingsValidationError as e:
             return await call.answer(str(e), show_alert=True)
         text, markup = await asyncio.to_thread(_group_view, group)

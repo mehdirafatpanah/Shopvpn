@@ -251,6 +251,25 @@ def create_user_router(db, is_main_bot: bool = True, bot_manager=None) -> Router
         remaining = max(max_balance - current_balance, 0)
         return f"\nسقف موجودی کیف پول: {max_balance:,} تومان (حداکثر مبلغ قابل شارژ فعلی: {remaining:,} تومان)"
 
+    def _wallet_topup_prompt(min_topup: int, cap_line: str) -> str:
+        """متن پیام «چه مبلغی می‌خواهید شارژ کنید؟».
+
+        اگر ادمین متن را از پنل وب/مینی‌اپ (تنظیمات ← کیف پول و کش‌بک) ویرایش کرده باشد همان
+        استفاده می‌شود (عیناً و بدون ترجمه‌ی خودکار، چون نوشته‌ی خود ادمین است)؛ در غیر این
+        صورت متن پیش‌فرض مثل قبل از مسیر ترجمه (tr) رد می‌شود تا کاربر انگلیسی هم ترجمه‌اش را ببیند.
+        """
+        from db.constants import WALLET_TOPUP_PROMPT_DEFAULT, WALLET_TOPUP_PROMPT_KEY
+
+        def _fill(text: str, cap: str) -> str:
+            return text.replace("{min_topup}", f"{min_topup:,}").replace("{cap_line}", cap)
+
+        custom = str(db.get_setting(WALLET_TOPUP_PROMPT_KEY, "") or "").replace("\r\n", "\n").strip()
+        if not custom or custom == WALLET_TOPUP_PROMPT_DEFAULT.strip():
+            return tr(_fill(WALLET_TOPUP_PROMPT_DEFAULT, cap_line))
+        if cap_line and "{cap_line}" not in custom:
+            custom += "{cap_line}"
+        return _fill(custom, tr(cap_line) if cap_line else "")
+
     router = Router()
 
 
@@ -681,9 +700,7 @@ def create_user_router(db, is_main_bot: bool = True, bot_manager=None) -> Router
         if len(choices) == 1:
             await _wg_enqueue(call, int(choices[0]["id"]))
             return
-        rows = [[InlineKeyboardButton(text=str(c["title"])[:60], callback_data=f"wg_pick:{int(c['id'])}")] for c in choices]
-        rows.append([InlineKeyboardButton(text=tr("⬅️ بازگشت"), callback_data=back_callback)])
-        await _wg_edit(call, tr("🎁 یکی از اشتراک‌های هدیه را انتخاب کنید:"), InlineKeyboardMarkup(inline_keyboard=rows))
+        await _wg_edit(call, tr("🎁 یکی از اشتراک‌های هدیه را انتخاب کنید:"), kb.welcome_gift_pick_kb(choices, back_callback))
         await call.answer()
 
     @router.callback_query(F.data == "welcome_gift_claim")
@@ -969,11 +986,7 @@ def create_user_router(db, is_main_bot: bool = True, bot_manager=None) -> Router
         min_topup = int((await asyncio.to_thread(db.get_setting, "min_amount_wallet_topup", "1000")) or "1000")
         cap_line = await _wallet_topup_cap_line(message.from_user.id)
         await state.set_state(WalletTopup.waiting_amount)
-        await message.answer(
-            tr(f"💰 چه مبلغی (به تومان) می‌خواهید به کیف پول خود شارژ کنید؟ فقط عدد ارسال کنید (مثال: 100000):\n"
-            f"حداقل مبلغ شارژ: {min_topup:,} تومان{cap_line}"),
-            reply_markup=kb.cancel_kb(),
-        )
+        await message.answer(_wallet_topup_prompt(min_topup, cap_line), reply_markup=kb.cancel_kb())
 
     @router.message(Command("help"))
     async def help_cmd(message: Message):
@@ -4891,7 +4904,8 @@ def create_user_router(db, is_main_bot: bool = True, bot_manager=None) -> Router
             elif cc["source"] == "test":
                 label = f"🧪 «{label_name}» (تست، {cc['volume_gb']:g} گیگ / {cc['duration_days']:g} روز)"
             else:
-                label = f"🛠 «{label_name}» ({cc['volume_gb']} گیگ / {cc['duration_days']} روز)"
+                _pl = (cc["product_label"] if "product_label" in cc.keys() else None)
+                label = (f"🛠 {_pl} · «{label_name}»" if _pl else f"🛠 «{label_name}»") + f" ({cc['volume_gb']} گیگ / {cc['duration_days']} روز)"
             items.append({"cb_id": f"x{cc['id']}", "kind": "custom", "label": label, "custom": cc,
                           "payg": is_payg, "_ts": cc["created_at"] or ""})
 
@@ -5132,6 +5146,16 @@ def create_user_router(db, is_main_bot: bool = True, bot_manager=None) -> Router
                         "خواندن اطلاعات تازه از پنل برای «%s» ناموفق بود؛ لینک ذخیره‌شده نمایش داده می‌شود.",
                         cc["username"],
                     )
+            if not item.get("payg") and server and server["is_active"]:
+                try:
+                    live_usage = await asyncio.wait_for(get_provider(server).get_user_usage(cc["username"]), timeout=8)
+                    synced_row = await asyncio.to_thread(db.sync_custom_config_from_panel, cc["id"], live_usage)
+                    if synced_row:
+                        cc = dict(synced_row)
+                except Exception:
+                    logging.getLogger("handlers_user").debug(
+                        "هم‌سازی حجم/مدت «%s» با پنل ناموفق بود.", cc["username"], exc_info=True,
+                    )
             if item.get("payg"):
                 import payg as _payg
                 try:
@@ -5161,7 +5185,7 @@ def create_user_router(db, is_main_bot: bool = True, bot_manager=None) -> Router
                 )
             else:
               text = (
-                f"🛠 کانفیگ شخصی «{escape_md(cc['display_name'] or cc['username'])}»\n"
+                f"🛠 {escape_md(cc['product_label']) if ('product_label' in cc.keys() and cc['product_label']) else 'کانفیگ شخصی'} «{escape_md(cc['display_name'] or cc['username'])}»\n"
                 f"📶 حجم: {cc['volume_gb']} گیگ | ⏳ مدت: {cc['duration_days']} روز\n"
                 f"وضعیت: {'🟢 فعال' if (cc['enabled'] if 'enabled' in cc.keys() else 1) == 1 else '🔴 غیرفعال'} | "
                 f"تمدید خودکار: {'🟢 فعال' if (cc['auto_renew'] if 'auto_renew' in cc.keys() else 0) == 1 else '🔴 غیرفعال'}\n"
@@ -7660,12 +7684,7 @@ def create_user_router(db, is_main_bot: bool = True, bot_manager=None) -> Router
         min_topup = int((await asyncio.to_thread(db.get_setting, "min_amount_wallet_topup", "1000")) or "1000")
         cap_line = await _wallet_topup_cap_line(call.from_user.id)
         await state.set_state(WalletTopup.waiting_amount)
-        await _safe_edit(
-            call.message,
-            f"💰 چه مبلغی (به تومان) می‌خواهید به کیف پول خود شارژ کنید؟ فقط عدد ارسال کنید (مثال: 100000):\n"
-            f"حداقل مبلغ شارژ: {min_topup:,} تومان{cap_line}",
-            reply_markup=kb.cancel_kb(),
-        )
+        await _safe_edit(call.message, _wallet_topup_prompt(min_topup, cap_line), reply_markup=kb.cancel_kb())
         await call.answer()
 
     async def _begin_topup(message, state, user_id: int, amount: int) -> bool:

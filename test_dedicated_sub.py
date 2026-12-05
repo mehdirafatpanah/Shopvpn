@@ -182,6 +182,12 @@ class CoreTests(unittest.TestCase):
                          "نامحدود | نامحدود")
         self.assertEqual(ds.info_line_text({"dsub_info_line_text": "{unknown} {volume}"}, info, cc, now),
                          "{unknown} 8 GB")
+        self.assertEqual(
+            ds.info_line_text({"dsub_info_line_text": "{username} {used_percent} {remaining_percent} {days_num} {brand}"},
+                              info, cc, now, "Shop"),
+            "a 20% 80% 5 Shop")
+        self.assertEqual(
+            ds.info_line_text({"dsub_info_line_text": "{expire_date_en}"}, {}, cc, now), "نامحدود")
 
     def test_apps_resolution(self):
         s = dict(ds.DSUB_DEFAULTS)
@@ -715,6 +721,43 @@ class VpnLoginTests(unittest.TestCase):
         db.set_setting("dsub_enabled", "1")
         db.set_setting("dsub_base_url", "https://sub.example.com")
         self.assertEqual(ds.wui_dsub_warning(db, "wui"), "")
+
+
+class PrefillTests(unittest.TestCase):
+    def test_empty_fields_are_prefilled_with_bot_defaults(self):
+        out = ds.with_prefill({"dsub_faq": "", "dsub_custom_apps": "", "dsub_apps_rec": "", "dsub_brand": "x"})
+        self.assertEqual(ds.parse_faq(out["dsub_faq"]), list(ds.DEFAULT_FAQ))
+        self.assertEqual(out["dsub_brand"], "x")
+        apps, errors = ds.parse_custom_apps(out["dsub_custom_apps"])
+        self.assertEqual(errors, [])
+        self.assertEqual(len(apps), sum(len(v) for v in ds.BUILTIN_APPS.values()))
+        self.assertIn("android:v2rayNG", out["dsub_apps_rec"])
+
+    def test_saving_defaults_stores_empty_and_keeps_edits(self):
+        filled = ds.with_prefill({})
+        for key in ("dsub_faq", "dsub_custom_apps", "dsub_apps_rec"):
+            self.assertEqual(ds.canonical_prefill(key, filled[key]), ("", []))
+        extra = filled["dsub_custom_apps"] + "\nandroid|MyApp|x|myapp://add?url=|https://example.com/dl"
+        value, errors = ds.canonical_prefill("dsub_custom_apps", extra)
+        self.assertEqual(errors, [])
+        self.assertEqual(value, "android|MyApp|x|myapp://add?url=|https://example.com/dl")
+
+    def test_samples_are_valid_and_match_bot_examples(self):
+        smp = ds.samples()
+        self.assertEqual(set(smp), {"dsub_faq", "dsub_custom_apps", "dsub_apps_hidden", "dsub_apps_rec"})
+        self.assertEqual(ds.parse_faq(smp["dsub_faq"]["text"]), list(ds.DEFAULT_FAQ))
+        apps, errors = ds.parse_custom_apps(smp["dsub_custom_apps"]["text"])
+        self.assertEqual((len(apps), errors), (1, []))
+        self.assertTrue(ds._pairs(smp["dsub_apps_hidden"]["text"]))
+        self.assertTrue(ds._pairs(smp["dsub_apps_rec"]["text"]))
+
+    def test_custom_app_with_builtin_name_overrides_it(self):
+        s = {"dsub_custom_apps": "android|Hiddify|نسخه من|-|https://example.com/h"}
+        android = ds.resolve_apps(s)["android"]
+        hiddify = [a for a in android if a["n"] == "Hiddify"]
+        self.assertEqual(len(hiddify), 1)
+        self.assertEqual(hiddify[0]["dl"], "https://example.com/h")
+        self.assertEqual(len(android), len(ds.BUILTIN_APPS["android"]))
 
 
 if __name__ == "__main__":

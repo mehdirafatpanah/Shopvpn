@@ -146,6 +146,58 @@ class PanelMigrationTests(unittest.TestCase):
         events = [h["event_type"] for h in db.get_custom_config_history(cc)]
         self.assertIn("panel_migration", events)
 
+    def test_single_service_moves_only_that_service(self):
+        db, ids, fakes = make_world()
+        one = add_service(db, fakes, ids[0], 21, "dave", 10, 4, 9.5)
+        other = add_service(db, fakes, ids[0], 22, "erin", 10, 1, 20)
+        bot = FakeBot()
+        report = run(pm.migrate_single(db, one, ids[1], pm.Options(), bot=bot, admin_id=1))
+        self.assertTrue(report["ok"])
+        self.assertEqual(report["migrated"], 1)
+        self.assertEqual(db.get_custom_config_by_id(one)["panel_server_id"], ids[1])
+        self.assertEqual(db.get_custom_config_by_id(other)["panel_server_id"], ids[0])
+        self.assertNotIn("erin", fakes[ids[1]].users)
+        self.assertAlmostEqual(fakes[ids[1]].users["dave"]["volume_gb"], 6.0, places=3)
+        self.assertEqual([m[0] for m in bot.sent], [21])
+
+    def test_single_service_with_product_relabels_and_keeps_remaining(self):
+        db, ids, fakes = make_world()
+        cc = add_service(db, fakes, ids[0], 31, "hana", 10, 4, 9.5)
+        before = db.get_custom_config_by_id(cc)["expires_at"]
+        with db._get_conn() as conn:
+            conn.execute("INSERT INTO categories (name) VALUES ('c')")
+            cat = conn.execute("SELECT id FROM categories ORDER BY id DESC LIMIT 1").fetchone()["id"]
+            conn.execute("INSERT INTO products (category_id,name,price,provision_server_id) VALUES (?,?,?,?)",
+                         (cat, "Gold 50", 1000, ids[1]))
+            pid = conn.execute("SELECT id FROM products ORDER BY id DESC LIMIT 1").fetchone()["id"]
+        listed = db.pm_dest_products()
+        self.assertTrue(any(x["kind"] == "product" and x["id"] == pid for x in listed))
+        product = db.pm_resolve_product("product", pid)
+        product["kind"] = "product"
+        report = run(pm.migrate_single(db, cc, product["panel_id"], pm.Options(notify_users=False), admin_id=1,
+                                       product=product))
+        self.assertTrue(report["ok"])
+        row = db.get_custom_config_by_id(cc)
+        self.assertEqual(row["panel_server_id"], ids[1])
+        self.assertEqual(row["product_label"], "Gold 50")
+        self.assertEqual(row["expires_at"], before)
+        self.assertAlmostEqual(fakes[ids[1]].users["hana"]["volume_gb"], 6.0, places=3)
+
+    def test_single_service_failure_keeps_original(self):
+        db, ids, fakes = make_world()
+        cc = add_service(db, fakes, ids[0], 23, "fred", 5, 1, 10)
+        fakes[ids[1]].fail_create = True
+        report = run(pm.migrate_single(db, cc, ids[1], pm.Options(notify_users=False), admin_id=1))
+        self.assertFalse(report["ok"])
+        self.assertTrue(report["error"])
+        self.assertEqual(db.get_custom_config_by_id(cc)["panel_server_id"], ids[0])
+
+    def test_single_service_rejects_same_panel(self):
+        db, ids, fakes = make_world()
+        cc = add_service(db, fakes, ids[0], 24, "gina", 5, 1, 10)
+        report = run(pm.migrate_single(db, cc, ids[0], pm.Options(notify_users=False), admin_id=1))
+        self.assertFalse(report["ok"])
+
     def test_without_dedicated_sub_user_gets_new_panel_link(self):
         db, ids, fakes = make_world(dsub=False)
         add_service(db, fakes, ids[0], 12, "bob", 5, 1, 20)

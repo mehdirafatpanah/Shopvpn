@@ -28,12 +28,12 @@ FIELDS = {
     "dsub_footer_text": ("📝 متن پایین صفحه", "یک خط توضیح یا قانون کوتاه پایین صفحه.", 200, "text"),
     "dsub_profile_title": ("🏷 عنوان پروفایل داخل اپ", "نامی که اپ برای این اشتراک نشان می‌دهد. متغیرها: {name} نام سرویس، {user} نام کاربری، {brand} برند.", 80, "text"),
     "dsub_update_interval": ("🔄 بازه‌ی به‌روزرسانی اپ", "هر چند ساعت اپ ساب را دوباره بگیرد (۰ = تصمیم با پنل).", 3, "int:0:168"),
-    "dsub_info_line_text": ("📊 متن خط اول ساب", "متغیرها: {volume} باقی‌مانده، {used} مصرف، {total} کل، {days} روز باقی‌مانده.", 100, "text"),
+    "dsub_info_line_text": ("📊 متن خط اول ساب", ds.INFO_LINE_VARS_HELP, 100, "text"),
     "dsub_expired_text": ("⛔ متن کانفیگ نمایشی منقضی", "وقتی سرویس منقضی یا غیرفعال است، به‌جای کانفیگ این پیام داخل اپ نشان داده می‌شود.", 100, "text"),
     "dsub_limited_text": ("📶 متن کانفیگ نمایشی حجم تمام‌شده", "وقتی حجم سرویس تمام شده است.", 100, "text"),
     "dsub_cache_ttl": ("⏱ کش پاسخ پنل (ثانیه)", "برای کم کردن فشار روی پنل. ۰ = بدون کش. بیشینه ۶۰۰.", 3, "int:0:600"),
     "dsub_base_url": ("🌐 آدرس سرور ساب", "فقط اگر می‌خواهی آدرس را دستی عوض کنی (مثلاً پشت Cloudflare). فرمت: https://sub.example.com — خالی = همان دامنه‌ی manage.sh.", 200, "https"),
-    "dsub_faq": ("❓ سوالات متداول", "هر خط یک مورد: «سوال | جواب». بیشینه ۱۰ مورد. با - به پیش‌فرض برمی‌گردد.", 3000, "faq"),
+    "dsub_faq": ("❓ سوالات متداول", "هر خط یک مورد: «سوال | جواب». بیشینه ۱۰ مورد. با - به پیش‌فرض برمی‌گردد.\nمثال:\n" + " | ".join(ds.DEFAULT_FAQ[0]), 3000, "faq"),
 }
 
 TOGGLES = {
@@ -475,7 +475,7 @@ def register(router: Router, db, senior_admin_only, deny_mid, replace_admin_view
             "• سیستم‌عامل: ios, android, windows, mac, linux\n"
             "• پیشوند افزودن: deep-link برنامه (آدرس ساب به انتهایش اضافه می‌شود) مثل myapp://add?url= — اگر ندارد «-»\n"
             "• لینک دانلود: https://... — اگر ندارد «-» (یکی از این دو لازم است)\n\n"
-            "مثال:\nandroid | MyVPN | کلاینت سبک | myvpn://add?url= | https://example.com/myvpn.apk"
+            "مثال:\n" + ds.CUSTOM_APP_EXAMPLE
         )
         await replace_admin_view(call, text, reply_markup=_kb([[_btn("❌ انصراف", "adm_dsub_pg:apps")]]))
         await call.answer()

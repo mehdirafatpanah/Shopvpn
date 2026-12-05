@@ -42,6 +42,7 @@ ABORT_AFTER_FAILS = 3     # اگر حتی یک موفقیت نبود و این�
 PANEL_CALL_TIMEOUT = 40
 
 _RUNNING: set = set()
+_RUNNING_SERVICES: set = set()
 
 
 def is_running(source_id: int) -> bool:
@@ -488,3 +489,69 @@ async def run_migration(db, source_id: int, dest_id: int, opts: Options, *, bot=
         return {"ok": False, "error": f"خطای غیرمنتظره: {exc}", "run_id": run_id}
     finally:
         _RUNNING.discard(source_id)
+
+
+async def migrate_single(db, cc_id: int, dest_id: int, opts: Options, *, bot=None, admin_id=None,
+                         product: dict = None) -> dict:
+    """یک سرویس (و لینک‌های چندپنلی‌اش روی همان پنل) را به پنل مقصد منتقل می‌کند."""
+    cc_id, dest_id = int(cc_id), int(dest_id)
+    if cc_id in _RUNNING_SERVICES:
+        return {"ok": False, "error": "انتقال این سرویس همین الان در حال اجراست."}
+    _RUNNING_SERVICES.add(cc_id)
+    run_id = None
+    try:
+        await asyncio.to_thread(db.pm_ensure_tables)
+        cc = await asyncio.to_thread(db.get_custom_config_by_id, cc_id)
+        if not cc or not cc["panel_server_id"]:
+            return {"ok": False, "error": "سرویس یا پنل مبدأ پیدا نشد."}
+        source_id = int(cc["panel_server_id"])
+        if source_id in _RUNNING:
+            return {"ok": False, "error": "مهاجرت دسته‌ای این پنل در حال اجراست؛ بعد از پایان دوباره تلاش کن."}
+        src = await asyncio.to_thread(db.get_panel_server, source_id)
+        dst = await asyncio.to_thread(db.get_panel_server, dest_id)
+        if not src or not dst or source_id == dest_id:
+            return {"ok": False, "error": "پنل مبدأ/مقصد نامعتبر است."}
+        if not dst["is_active"]:
+            return {"ok": False, "error": "پنل مقصد غیرفعال است."}
+
+        primaries = [r for r in await asyncio.to_thread(db.pm_list_primary, source_id) if int(r["id"]) == cc_id]
+        links = [r for r in await asyncio.to_thread(db.pm_list_links, source_id) if int(r["custom_config_id"]) == cc_id]
+        units = [("primary", row) for row in primaries] + [("link", row) for row in links]
+        if not units:
+            return {"ok": False, "error": "این سرویس فعال/قابل انتقال نیست (منقضی یا حجم تمام‌شده یا تست)."}
+
+        run_id = await asyncio.to_thread(db.pm_create_run, source_id, dest_id, admin_id, opts.as_dict(), len(units))
+        ctx = _Ctx(db=db, run_id=run_id, src=src, dst=dst, src_provider=get_provider(src),
+                   dst_provider=get_provider(dst), opts=opts)
+        results = [await (_migrate_primary(ctx, row) if kind == "primary" else _migrate_link(ctx, row))
+                   for kind, row in units]
+        migrated = [r for r in results if r["status"] == "done"]
+        failed = [r for r in results if r["status"] == "failed"]
+        skipped = [r for r in results if r["status"] == "skipped"]
+        if migrated and product:
+            try:
+                await asyncio.to_thread(db.pm_apply_product, cc_id, product["kind"], product["id"], product["name"])
+            except Exception:
+                logger.exception("panel-migration: product relabel failed for %s", cc_id)
+        notified = 0
+        if opts.notify_users and bot is not None and migrated:
+            notes = {}
+            for r in migrated:
+                notes.setdefault(r["cc_id"], (r.get("user_id"), r.get("old_visible", "")))
+            notified = await _notify(db, bot, notes)
+        await asyncio.to_thread(db.pm_update_run, run_id, status="done" if migrated else "error", notified=notified,
+                                migrated=len(migrated), failed=len(failed), skipped=len(skipped))
+        error = ""
+        if not migrated:
+            error = next((r.get("error") for r in failed + skipped if r.get("error")), "انتقال انجام نشد.")
+        return {"ok": bool(migrated), "run_id": run_id, "migrated": len(migrated), "failed": len(failed),
+                "skipped": len(skipped), "notified": notified, "source_name": src["name"],
+                "dest_name": dst["name"], "product_name": (product or {}).get("name"), "estimated": any(r.get("estimated") for r in migrated), "error": error}
+    except Exception as exc:
+        logger.exception("panel-migration: single service crashed")
+        if run_id:
+            await asyncio.to_thread(db.pm_update_run, run_id, status="error", note=str(exc)[:300])
+        return {"ok": False, "error": f"خطای غیرمنتظره: {exc}", "run_id": run_id}
+    finally:
+        _RUNNING_SERVICES.discard(cc_id)
+

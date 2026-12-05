@@ -17,7 +17,7 @@ import asyncio
 import logging
 
 from aiogram import BaseMiddleware
-from force_join_channels import parse_channels, join_link, membership_from_status, is_not_member_error
+from force_join_channels import parse_channels, join_link, membership_from_status, is_not_member_error, _status_text
 from aiogram.types import TelegramObject, Message, CallbackQuery, InlineKeyboardMarkup, InlineKeyboardButton
 
 logger = logging.getLogger(__name__)
@@ -80,6 +80,18 @@ async def is_channel_member(bot, channel: str, user_id: int) -> bool:
             break
     logger.warning("بررسی عضویت کانال %s برای کاربر %s ناموفق بود: %s", channel, user_id, last_error)
     return True
+
+
+async def diagnose_channel(bot, channel: str):
+    """(ok, توضیح): آیا ربات در این کانال ادمین است و می‌تواند عضویت را بررسی کند."""
+    try:
+        me = await bot.get_chat_member(channel, bot.id)
+    except Exception as e:
+        return False, str(e)
+    status = _status_text(getattr(me, "status", None))
+    if status in ("administrator", "creator", "owner"):
+        return True, status
+    return False, status or "unknown"
 
 
 async def missing_channels(bot, channels, user_id: int) -> list:

@@ -54,6 +54,17 @@ def test_plan_emoji(db, plan) -> str:
     return resolve(_row_value(plan, "emoji"), global_emoji(db, "emoji_test_plan"))
 
 
+def wgift_option_emoji(option) -> str:
+    """ایموجی دکمه‌ی گزینه‌ی هدیه؛ خالی/«-» = بدون ایموجی اضافه (عنوان خودش نمایش داده می‌شود)."""
+    return resolve(_row_value(option, "emoji"), "")
+
+
+def button_style(item) -> str:
+    """رنگ دکمه‌ی محصول تست/هدیه؛ فقط primary/success/danger معتبر است، وگرنه خالی (رنگ پیش‌فرض)."""
+    value = (_row_value(item, "btn_style") or "").strip()
+    return value if value in ("primary", "success", "danger") else ""
+
+
 def parse_input(text: str, allow_reset: bool = True):
     """Return (ok, value). value: '' reset to global, '-' hide, else the emoji text."""
     raw = (text or "").strip()

@@ -365,6 +365,10 @@ MSG_EN[getting_ssl]="🔐 Obtaining a free SSL certificate (Let's Encrypt)..."
 MSG_FA[getting_ssl]="🔐 دریافت گواهی SSL رایگان (Let's Encrypt)..."
 MSG_EN[ssl_failed]="⛔️ Getting the SSL certificate failed. Make sure the domain correctly points to this server and ports 80/443 are open."
 MSG_FA[ssl_failed]="⛔️ دریافت SSL ناموفق بود. مطمئن شو دامنه درست به این سرور اشاره می‌کند و پورت 80/443 باز است."
+MSG_EN[ssl_autorenew_ok]="🔄 SSL auto-renewal is active."
+MSG_FA[ssl_autorenew_ok]="🔄 تمدید خودکار SSL فعال است."
+MSG_EN[ssl_autorenew_warn]="⚠️ Could not enable SSL auto-renewal automatically. Run: sudo bash $INSTALL_DIR/deploy/ensure-ssl-autorenew.sh"
+MSG_FA[ssl_autorenew_warn]="⚠️ فعال‌سازی خودکار تمدید SSL ممکن نشد. این دستور را اجرا کن: sudo bash $INSTALL_DIR/deploy/ensure-ssl-autorenew.sh"
 MSG_EN[saving_miniapp_url]="📝 Saving the Mini App URL in .env..."
 MSG_FA[saving_miniapp_url]="📝 ثبت آدرس مینی‌اپ در .env..."
 MSG_EN[miniapp_ready]="✅ Mini App is ready: %s"
@@ -1618,6 +1622,31 @@ edit_env() {
     return $failed
 }
 
+shopvpn_ensure_ssl_autorenew() {
+    local script="$INSTALL_DIR/deploy/ensure-ssl-autorenew.sh"
+    [ -f "$script" ] || return 0
+    command -v certbot >/dev/null 2>&1 || return 0
+    if [ "$(id -u)" -eq 0 ]; then
+        bash "$script" >/dev/null 2>&1
+    else
+        sudo bash "$script" >/dev/null 2>&1
+    fi
+}
+
+shopvpn_certbot_issue() {
+    local rc
+    sudo certbot --nginx "$@"
+    rc=$?
+    if [ "$rc" -eq 0 ]; then
+        if shopvpn_ensure_ssl_autorenew; then
+            echo -e "${GREEN}$(t ssl_autorenew_ok)${RESET}"
+        else
+            echo -e "${YELLOW}$(t ssl_autorenew_warn)${RESET}"
+        fi
+    fi
+    return "$rc"
+}
+
 # ---------------------------------------------------------------------------
 # Tune nginx for real production traffic. VPN config domains on this box can
 # see thousands of concurrent connections; Ubuntu's stock nginx.conf ships
@@ -1745,7 +1774,7 @@ EOF
     sudo systemctl reload nginx
 
     echo -e "${CYAN}$(t getting_ssl)${RESET}"
-    sudo certbot --nginx -d "$DOMAIN" --non-interactive --agree-tos \
+    shopvpn_certbot_issue -d "$DOMAIN" --non-interactive --agree-tos \
         --register-unsafely-without-email --redirect
     if [ $? -ne 0 ]; then
         echo -e "${RED}$(t ssl_failed)${RESET}"
@@ -1854,7 +1883,7 @@ EOF
     sudo systemctl reload nginx
 
     echo -e "${CYAN}$(t getting_ssl)${RESET}"
-    sudo certbot --nginx -d "$DOMAIN" --non-interactive --agree-tos \
+    shopvpn_certbot_issue -d "$DOMAIN" --non-interactive --agree-tos \
         --register-unsafely-without-email --redirect
     if [ $? -ne 0 ]; then
         echo -e "${RED}$(t ssl_failed)${RESET}"
@@ -2007,7 +2036,7 @@ EOF
     sudo systemctl reload nginx
 
     echo -e "${CYAN}$(t getting_ssl)${RESET}"
-    sudo certbot --nginx -d "$DOMAIN" --non-interactive --agree-tos \
+    shopvpn_certbot_issue -d "$DOMAIN" --non-interactive --agree-tos \
         --register-unsafely-without-email --redirect
     if [ $? -ne 0 ]; then
         echo -e "${RED}$(t ssl_failed)${RESET}"
@@ -2228,7 +2257,7 @@ EOF
     sudo systemctl reload nginx
 
     echo -e "${CYAN}$(t getting_ssl)${RESET}"
-    sudo certbot --nginx -d "$DOMAIN" --non-interactive --agree-tos \
+    shopvpn_certbot_issue -d "$DOMAIN" --non-interactive --agree-tos \
         --register-unsafely-without-email --redirect
     if [ $? -ne 0 ]; then
         echo -e "${RED}$(t ssl_failed)${RESET}"
@@ -2638,7 +2667,7 @@ EOF
     sudo systemctl reload nginx
 
     echo -e "${CYAN}$(t getting_ssl)${RESET}"
-    sudo certbot --nginx -d "$DOMAIN" --non-interactive --agree-tos \
+    shopvpn_certbot_issue -d "$DOMAIN" --non-interactive --agree-tos \
         --register-unsafely-without-email --redirect
     if [ $? -ne 0 ]; then
         echo -e "${RED}$(t ssl_failed)${RESET}"
@@ -2788,7 +2817,7 @@ EOF
     sudo systemctl reload nginx
 
     echo -e "${CYAN}$(t getting_ssl)${RESET}"
-    sudo certbot --nginx -d "$DOMAIN" --non-interactive --agree-tos \
+    shopvpn_certbot_issue -d "$DOMAIN" --non-interactive --agree-tos \
         --register-unsafely-without-email --redirect
     if [ $? -ne 0 ]; then
         echo -e "${RED}$(t ssl_failed)${RESET}"
@@ -3258,6 +3287,7 @@ install_shell_command() {
     return 0
 }
 install_shell_command
+shopvpn_ensure_ssl_autorenew
 
 # ---------------------------------------------------------------------------
 # Web shop setup / راه‌اندازی فروشگاه وب
@@ -3329,9 +3359,9 @@ EOF
     sudo systemctl reload nginx || return 1
     read -rp "$(t ws_cert_email_prompt)" CERT_EMAIL
     if [ -n "$CERT_EMAIL" ]; then
-        sudo certbot --nginx -d "$DOMAIN" --non-interactive --agree-tos -m "$CERT_EMAIL" --redirect || return 1
+        shopvpn_certbot_issue -d "$DOMAIN" --non-interactive --agree-tos -m "$CERT_EMAIL" --redirect || return 1
     else
-        sudo certbot --nginx -d "$DOMAIN" --non-interactive --agree-tos --register-unsafely-without-email --redirect || return 1
+        shopvpn_certbot_issue -d "$DOMAIN" --non-interactive --agree-tos --register-unsafely-without-email --redirect || return 1
     fi
     set_env_key SHOPVPN_SEO_SITE_URL "https://$DOMAIN"
     if ! grep -q "^SHOPVPN_TURNSTILE_SITE_KEY=." "$INSTALL_DIR/.env" 2>/dev/null; then

@@ -95,11 +95,23 @@ def _admin_menu(is_main_bot: bool, is_senior: bool, lang: str, real_main=None):
     return out
 
 
+def _menu_enabled(db) -> bool:
+    return db.get_setting("bot_slash_menu_enabled", "1") != "0"
+
+
+async def _clear(bot, scope) -> None:
+    for lang in ("fa", "en"):
+        await bot.delete_my_commands(scope=scope, language_code=("en" if lang == "en" else None))
+
+
 async def sync_admin_commands(bot, db, admin_id: int, is_main_bot: bool = True) -> bool:
     """منوی «/» یک مدیر را (کاربری + مدیریتی مجاز) ست می‌کند. اگر مدیر هنوز با بات چت نکرده باشد، بی‌صدا رد می‌شود."""
     try:
         senior = bool(await asyncio.to_thread(db.is_senior_admin, admin_id))
         scope = BotCommandScopeChat(chat_id=int(admin_id))
+        if not _menu_enabled(db):
+            await _clear(bot, scope)
+            return True
         full = bool(db.is_full_access_bot(is_main_bot))
         for lang in ("fa", "en"):
             cmds = (_user_menu(full, lang, is_main_bot) + _admin_menu(full, senior, lang, is_main_bot))[:_MENU_MAX]
@@ -113,8 +125,10 @@ async def sync_admin_commands(bot, db, admin_id: int, is_main_bot: bool = True) 
 async def sync_commands(bot, db, is_main_bot: bool = True) -> None:
     """منوی «/» پیش‌فرض (کاربران) + منوی اختصاصی هر مدیر. هیچ‌وقت exception نمی‌دهد."""
     try:
+        if not _menu_enabled(db):
+            await _clear(bot, BotCommandScopeDefault())
         full = bool(db.is_full_access_bot(is_main_bot))
-        for lang in ("fa", "en"):
+        for lang in ("fa", "en") if _menu_enabled(db) else ():
             await bot.set_my_commands(
                 _user_menu(full, lang, is_main_bot), scope=BotCommandScopeDefault(),
                 language_code=("en" if lang == "en" else None),

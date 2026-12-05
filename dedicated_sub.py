@@ -66,6 +66,9 @@ DSUB_DEFAULTS: Dict[str, str] = {
     "dsub_apps_hidden": "",             # «ios:Streisand,android:v2rayNG»
     "dsub_apps_rec": "",                # برنامه‌ی پیشنهادی هر سیستم‌عامل: «ios:Hiddify,android:v2rayNG»
     "dsub_custom_apps": "",             # هر خط: platform|name|توضیح|پیشوند-افزودن|لینک-دانلود
+    "dsub_main_app_show": "1",          # کارت «نرم‌افزار اصلی» بالای صفحه
+    "dsub_main_app_title": "نرم‌افزار اصلی",  # عنوان کارت
+    "dsub_main_apps": "",               # نرم‌افزار اصلی هر سیستم‌عامل (یک خط برای هر سیستم‌عامل، همان قالب برنامه‌های سفارشی)
     "dsub_custom_template_enabled": "0",  # استفاده از قالب HTML اختصاصی به‌جای قالب پیش‌فرض صفحه
     "dsub_custom_template": "",         # کد کامل HTML قالب اختصاصی (باید شامل __DATA__ باشد)
 }
@@ -587,7 +590,20 @@ def resolve_apps(settings: Dict[str, str]) -> Dict[str, List[dict]]:
     out: Dict[str, List[dict]] = {}
     for plat in PLATFORMS:
         items = [dict(a) for a in BUILTIN_APPS[plat]]
-        items += [dict(a) for p, a in custom if p == plat]
+        index = {a["n"].lower(): i for i, a in enumerate(items)}
+        for p, a in custom:
+            if p != plat:
+                continue
+            i = index.get(a["n"].lower())
+            if i is None:
+                index[a["n"].lower()] = len(items)
+                items.append(dict(a))
+                continue
+            merged = dict(a)
+            for k in ("fmt", "rec"):
+                if k in items[i] and k not in merged:
+                    merged[k] = items[i][k]
+            items[i] = merged
         items = [a for a in items if (plat, a["n"].lower()) not in hidden]
         if plat in rec and any(a["n"].lower() == rec[plat] for a in items):
             for a in items:
@@ -595,6 +611,44 @@ def resolve_apps(settings: Dict[str, str]) -> Dict[str, List[dict]]:
         items.sort(key=lambda a: 0 if a.get("rec") else 1)  # پایدار: ترتیب بقیه حفظ می‌شود
         out[plat] = items
     return out
+
+
+def parse_main_apps(raw: str):
+    """هر خط: platform|name|description|add_prefix|download_url؛ برای هر سیستم‌عامل یک خط. خروجی ({plat: app}, errors)."""
+    apps, errors = parse_custom_apps(raw)
+    out: Dict[str, dict] = {}
+    for plat, app in apps:
+        if plat in out:
+            errors.append(f"برای {PLATFORM_LABELS[plat]} فقط یک نرم‌افزار اصلی مجاز است")
+            continue
+        out[plat] = app
+    return out, errors
+
+
+def resolve_main_apps(settings: Dict[str, str], apps: Optional[Dict[str, List[dict]]] = None) -> Dict[str, dict]:
+    """نرم‌افزار اصلی هر سیستم‌عامل: مقدار ادمین، وگرنه برنامه‌ی پیشنهادی همان سیستم‌عامل."""
+    apps = apps if apps is not None else resolve_apps(settings)
+    chosen, _ = parse_main_apps(settings.get("dsub_main_apps", ""))
+    out: Dict[str, dict] = {}
+    for plat in PLATFORMS:
+        if plat in chosen:
+            app = dict(chosen[plat])
+            for builtin in BUILTIN_APPS[plat]:
+                if builtin["n"].lower() == app["n"].lower() and "fmt" in builtin:
+                    app["fmt"] = builtin["fmt"]
+            out[plat] = app
+            continue
+        items = apps.get(plat) or []
+        pick = (next((a for a in items if a.get("rec")), None)
+                or next((a for a in items if a.get("add")), None)
+                or (items[0] if items else None))
+        if pick:
+            out[plat] = dict(pick)
+    return out
+
+
+def main_app_title(settings: Dict[str, str]) -> str:
+    return (settings.get("dsub_main_app_title") or "").strip()[:60] or DSUB_DEFAULTS["dsub_main_app_title"]
 
 
 def all_app_names(settings: Dict[str, str], platform: str) -> List[str]:
@@ -618,6 +672,93 @@ def parse_faq(raw: str) -> List[tuple]:
             if q and a:
                 items.append((q[:120], a[:500]))
     return items
+
+
+def _app_line(plat: str, app: dict) -> str:
+    desc = str(app.get("d", "")).replace("|", "،").replace("\n", " ")[:160]
+    return "|".join([plat, app["n"], desc, app.get("add") or "-", app.get("dl") or "-"])
+
+
+def default_faq_text() -> str:
+    return "\n".join(f"{q} | {a}" for q, a in DEFAULT_FAQ)
+
+
+def default_custom_apps_text() -> str:
+    return "\n".join(_app_line(p, a) for p in PLATFORMS for a in BUILTIN_APPS[p])
+
+
+def default_main_apps_text() -> str:
+    lines = []
+    for plat in PLATFORMS:
+        pick = next((a for a in BUILTIN_APPS[plat] if a.get("rec")), None) or (BUILTIN_APPS[plat][0] if BUILTIN_APPS[plat] else None)
+        if pick:
+            lines.append(_app_line(plat, pick))
+    return "\n".join(lines)
+
+
+def default_apps_rec_text() -> str:
+    return ",".join(f"{p}:{a['n']}" for p in PLATFORMS for a in BUILTIN_APPS[p] if a.get("rec"))
+
+
+CUSTOM_APP_EXAMPLE = "android | MyVPN | کلاینت سبک | myvpn://add?url= | https://example.com/myvpn.apk"
+
+
+def apps_hidden_example() -> str:
+    return ",".join(f"{p}:{BUILTIN_APPS[p][0]['n']}" for p in ("ios", "android") if BUILTIN_APPS.get(p))
+
+
+def samples() -> dict:
+    """نمونه‌هایی که ربات در بخش‌های سوالات متداول، برنامه‌های سفارشی، مخفی و پیشنهادی نشان می‌دهد."""
+    return {
+        "dsub_faq": {"text": default_faq_text(), "format": "هر خط: سوال | جواب (بیشینه ۱۰ مورد)"},
+        "dsub_custom_apps": {"text": CUSTOM_APP_EXAMPLE,
+                             "format": "سیستم‌عامل | نام | توضیح | پیشوند افزودن | لینک دانلود"},
+        "dsub_apps_hidden": {"text": apps_hidden_example(), "format": "سیستم‌عامل:نام برنامه، با کاما جدا شود"},
+        "dsub_apps_rec": {"text": default_apps_rec_text(), "format": "سیستم‌عامل:نام برنامه، با کاما جدا شود"},
+    }
+
+
+PREFILL_DEFAULTS = {
+    "dsub_faq": default_faq_text,
+    "dsub_custom_apps": default_custom_apps_text,
+    "dsub_apps_rec": default_apps_rec_text,
+    "dsub_main_apps": default_main_apps_text,
+}
+
+
+def with_prefill(settings: Dict[str, str]) -> Dict[str, str]:
+    """نسخه‌ی فرم: فیلد خالی با نمونه‌های پیش‌فرض ربات پر می‌شود (ذخیره‌ی همان متن = خالی)."""
+    out = dict(settings)
+    for key, make in PREFILL_DEFAULTS.items():
+        if not str(out.get(key) or "").strip():
+            out[key] = make()
+    return out
+
+
+def canonical_prefill(key: str, value: str):
+    """متن فرم را به مقدار ذخیره‌شونده تبدیل می‌کند؛ برابر پیش‌فرض = خالی. خروجی (value, errors)."""
+    value = value or ""
+    if not value.strip() or key not in PREFILL_DEFAULTS:
+        return value, []
+    if key == "dsub_faq":
+        items = parse_faq(value)
+        return ("" if items == list(DEFAULT_FAQ) else value), []
+    if key == "dsub_apps_rec":
+        return ("" if _pairs(value) == _pairs(default_apps_rec_text()) else value), []
+    if key == "dsub_main_apps":
+        chosen, errors = parse_main_apps(value)
+        if errors:
+            return value, errors
+        defaults, _ = parse_main_apps(default_main_apps_text())
+        kept = [_app_line(p, chosen[p]) for p in PLATFORMS
+                if p in chosen and (p not in defaults or _app_line(p, chosen[p]) != _app_line(p, defaults[p]))]
+        return "\n".join(kept), []
+    apps, errors = parse_custom_apps(value)
+    if errors:
+        return value, errors
+    builtin = {(p, a["n"].lower()): _app_line(p, a) for p in PLATFORMS for a in BUILTIN_APPS[p]}
+    kept = [_app_line(p, a) for p, a in apps if builtin.get((p, a["n"].lower())) != _app_line(p, a)]
+    return "\n".join(kept), []
 
 
 def resolve_faq(settings: Dict[str, str]) -> List[tuple]:
@@ -973,15 +1114,46 @@ def render_template(tpl: str, **values) -> str:
         return tpl
 
 
-def info_line_text(settings: Dict[str, str], info: dict, cc, now: Optional[int] = None) -> str:
+INFO_LINE_VARS_HELP = (
+    "متغیرها: {username} نام کاربری سرویس، {volume} حجم باقی‌مانده، {used} مصرف، {total} حجم کل، "
+    "{days} روز باقی‌مانده (با «روز»)، {days_num} فقط عدد روز، {used_percent} درصد مصرف، "
+    "{remaining_percent} درصد باقی‌مانده، {expire_date} تاریخ انقضا (شمسی)، "
+    "{expire_date_en} تاریخ انقضا (میلادی)، {brand} نام فروشگاه."
+)
+
+
+def info_line_text(settings: Dict[str, str], info: dict, cc, now: Optional[int] = None,
+                   brand: str = "") -> str:
+    now = now or int(time.time())
     total = info.get("total") or 0
     used = (info.get("upload") or 0) + (info.get("download") or 0)
     left = days_left(info, cc, now)
+    expire = info.get("expire") or parse_dt(_row(cc, "expires_at"))
+    expire_fa = expire_en = "نامحدود"
+    if expire:
+        try:
+            import jalali
+            from datetime import datetime as _dt
+            _d = _dt.fromtimestamp(int(expire))
+            expire_fa = jalali.to_jalali_str(_d)
+            expire_en = _d.strftime("%Y-%m-%d")
+        except Exception:
+            pass
+    if total:
+        used_pct = min(100, max(0, round(used * 100 / total)))
+        used_pct_s, rem_pct_s = f"{used_pct}%", f"{100 - used_pct}%"
+    else:
+        used_pct_s = rem_pct_s = "نامحدود"
     return render_template(
         settings.get("dsub_info_line_text") or DSUB_DEFAULTS["dsub_info_line_text"],
         volume=fmt_gb(max(total - used, 0)) if total else "نامحدود",
         used=fmt_gb(used), total=fmt_gb(total) if total else "نامحدود",
         days=f"{left} روز" if left is not None else "نامحدود",
+        days_num=left if left is not None else "نامحدود",
+        username=service_name(cc), user=service_name(cc),
+        used_percent=used_pct_s, remaining_percent=rem_pct_s,
+        expire_date=expire_fa, expire_date_en=expire_en,
+        brand=brand or "",
     )[:120]
 
 
@@ -1077,7 +1249,7 @@ def compose_client_reply(up_status: Optional[int], up_headers: Dict[str, str], u
         if extra_uris:
             out_text = out_text.rstrip("\n") + "\n" + "\n".join(extra_uris)
         if settings.get("dsub_info_line") == "1" and state == "active":
-            out_text = info_uri(info_line_text(settings, info, cc, now)) + "\n" + out_text
+            out_text = info_uri(info_line_text(settings, info, cc, now, brand)) + "\n" + out_text
         return finish(encode_uris(out_text, body.was_b64), "text/plain; charset=utf-8")
 
     ctype = up_headers.get("content-type") or "text/plain; charset=utf-8"
@@ -1297,6 +1469,7 @@ def build_page_data(cc, info: dict, uris: List[str], settings: Dict[str, str], b
     wg_items = [{"n": f["remark"], "f": f["filename"], "i": f["index"]} for f in (wg or [])[:100]]
     vpn_items = vpn_items_for_page(vpn)
     dns_item = dns_for_page(dns)
+    apps_resolved = resolve_apps(settings)
     panel_items = [{"n": p["name"], "t": p.get("type") or "", "u": p["url"], "c": bool(p.get("cur"))}
                    for p in (panels or [])[:20]]
     return {
@@ -1332,7 +1505,9 @@ def build_page_data(cc, info: dict, uris: List[str], settings: Dict[str, str], b
         "vpn": vpn_items,
         "dns": dns_item,
         "panels": panel_items,
-        "apps": resolve_apps(settings),
+        "apps": apps_resolved,
+        "main": {"show": settings.get("dsub_main_app_show") != "0", "title": main_app_title(settings),
+                 "apps": resolve_main_apps(settings, apps_resolved)},
         "faq": [list(x) for x in resolve_faq(settings)],
         "series": series,
     }

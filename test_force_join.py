@@ -118,5 +118,22 @@ class MiddlewareTests(unittest.TestCase):
         self.assertEqual(sent, [])
 
 
+class DiagnoseTests(unittest.TestCase):
+    def test_admin_ok(self):
+        bot = FakeBot(SimpleNamespace(status="administrator"))
+        bot.id = 1
+        self.assertEqual(asyncio.run(fj.diagnose_channel(bot, "@c"))[0], True)
+
+    def test_not_admin_and_error(self):
+        bot = FakeBot(SimpleNamespace(status="member"))
+        bot.id = 1
+        self.assertEqual(asyncio.run(fj.diagnose_channel(bot, "@c"))[0], False)
+        bot = FakeBot(RuntimeError("chat not found"))
+        bot.id = 1
+        ok, detail = asyncio.run(fj.diagnose_channel(bot, "@c"))
+        self.assertFalse(ok)
+        self.assertIn("chat not found", detail)
+
+
 if __name__ == "__main__":
     unittest.main()

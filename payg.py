@@ -73,6 +73,28 @@ def button_texts(db) -> list:
     return [t for i, t in enumerate(out) if t and t not in out[:i]]
 
 
+def menu_button_text(db) -> str:
+    """متن دکمه‌ی منوی اصلی؛ همان منطق ربات (btn_payg / payg_name / ایموجی)."""
+    emoji = get_payg_emoji(db)
+    default = f"{emoji} {_BTN_TITLE}"
+    text = str(db.get_setting("btn_payg", default) or "").strip() or default
+    if text == _LEGACY_BTN:
+        text = default
+    custom = str(db.get_setting(PAYG_NAME_KEY, "") or "").strip()
+    if custom and text == default:
+        text = f"{emoji} {custom}"
+    return text
+
+
+def menu_button_parts(db) -> tuple:
+    """(emoji, title) از متن دکمه‌ی منو برای نمایش در مینی‌اپ."""
+    text = menu_button_text(db)
+    head, _, tail = text.partition(" ")
+    if tail and not any(ch.isalnum() for ch in head):
+        return head, tail.strip()
+    return get_payg_emoji(db), text
+
+
 def _n(text):
     """نام پیش‌فرض را با نام تعیین‌شده توسط مدیر جایگزین می‌کند (برای متن HTML امن‌شده)."""
     if not isinstance(text, str) or _DEFAULT_NAME not in text:
@@ -2464,5 +2486,5 @@ def miniapp_overview(db, uid: int) -> dict:
         "min_balance": get_min_balance(db), "cycle": cycle_text(db),
         "can_provision": enabled and not blocker, "blocker": blocker,
         "services": services, "history": history,
-        "emoji": get_payg_emoji(db),
+        "emoji": menu_button_parts(db)[0], "title": menu_button_parts(db)[1],
     }
