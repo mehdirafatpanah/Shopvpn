@@ -636,6 +636,34 @@ MSG_EN[menu_19]="Remove VPN panel domain proxy"
 MSG_FA[menu_19]="حذف دامنه پروکسی پنل VPN"
 MSG_EN[menu_20]="Mini App / Admin Panel domains (view + delete)"
 MSG_FA[menu_20]="دامنه‌های مینی‌اپ / پنل مدیریت (نمایش + حذف)"
+MSG_EN[menu_ssl_check]="Check & renew ALL SSL certificates (panel, mini app, API, store, sub, proxies)"
+MSG_FA[menu_ssl_check]="بررسی و تمدید همه‌ی گواهی‌های SSL (پنل، مینی‌اپ، API، فروشگاه، ساب، پروکسی‌ها)"
+MSG_EN[ssl_check_header]="SSL certificates status"
+MSG_FA[ssl_check_header]="وضعیت گواهی‌های SSL"
+MSG_EN[ssl_check_none]="No Let's Encrypt certificates found on this server."
+MSG_FA[ssl_check_none]="هیچ گواهی Let's Encrypt روی این سرور پیدا نشد."
+MSG_EN[ssl_check_expired]="EXPIRED %s days ago"
+MSG_FA[ssl_check_expired]="منقضی شده (%s روز پیش)"
+MSG_EN[ssl_check_soon]="expires in %s days (needs renewal)"
+MSG_FA[ssl_check_soon]="%s روز دیگر منقضی می‌شود (نیاز به تمدید)"
+MSG_EN[ssl_check_ok]="valid, %s days left"
+MSG_FA[ssl_check_ok]="معتبر، %s روز مانده"
+MSG_EN[ssl_check_unreadable]="could not read certificate"
+MSG_FA[ssl_check_unreadable]="خواندن گواهی ممکن نشد"
+MSG_EN[ssl_check_summary]="Total: %s | OK: %s | need renewal: %s"
+MSG_FA[ssl_check_summary]="کل: %s | سالم: %s | نیازمند تمدید: %s"
+MSG_EN[ssl_check_prompt]="Press Enter = renew expiring/expired ones, a = force-renew ALL, n = cancel: "
+MSG_FA[ssl_check_prompt]="Enter = تمدید موارد منقضی/نزدیک انقضا، a = تمدید اجباری همه، n = انصراف: "
+MSG_EN[ssl_check_renewing]="Renewing %s ..."
+MSG_FA[ssl_check_renewing]="در حال تمدید %s ..."
+MSG_EN[ssl_check_renew_ok]="renewed"
+MSG_FA[ssl_check_renew_ok]="تمدید شد"
+MSG_EN[ssl_check_renew_fail]="renewal failed (check DNS and that port 80 is reachable)"
+MSG_FA[ssl_check_renew_fail]="تمدید ناموفق بود (DNS و باز بودن پورت ۸۰ را بررسی کن)"
+MSG_EN[ssl_check_done]="Done: %s renewed, %s failed."
+MSG_FA[ssl_check_done]="پایان: %s تمدید شد، %s ناموفق."
+MSG_EN[ssl_check_nothing]="Nothing needed renewal."
+MSG_FA[ssl_check_nothing]="هیچ گواهی‌ای نیاز به تمدید نداشت."
 MSG_EN[menu_21]="Restore backup (new server migration wizard)"
 MSG_FA[menu_21]="بازیابی بکاپ (ویزارد انتقال به سرور جدید)"
 MSG_EN[menu_22]="Bot update mode (Polling / Webhook)"
@@ -3542,6 +3570,102 @@ update_web_store() {
 }
 
 # ---------------------------------------------------------------------------
+# Action: check & renew all SSL certificates / عملیات: بررسی و تمدید همه‌ی SSLها
+# ---------------------------------------------------------------------------
+check_all_ssl() {
+    local live="/etc/letsencrypt/live"
+    section_header "$(t ssl_check_header)"
+    if ! command -v certbot >/dev/null 2>&1 || ! sudo test -d "$live"; then
+        echo -e "${YELLOW}$(t ssl_check_none)${RESET}"
+        return
+    fi
+
+    local -a NAMES=() STATE=()
+    local dir name end end_ts now days total=0 ok=0 need=0
+    now=$(date +%s)
+    while IFS= read -r dir; do
+        [ -n "$dir" ] || continue
+        name=$(basename "$dir")
+        sudo test -f "$dir/fullchain.pem" || continue
+        total=$((total + 1))
+        NAMES+=("$name")
+        end=$(sudo openssl x509 -enddate -noout -in "$dir/fullchain.pem" 2>/dev/null | cut -d= -f2)
+        end_ts=$(date -d "$end" +%s 2>/dev/null)
+        if [ -z "$end_ts" ]; then
+            STATE+=("bad")
+            need=$((need + 1))
+            echo -e "  ${RED}✗${RESET} ${BOLD}${name}${RESET}  → $(t ssl_check_unreadable)"
+        elif [ "$end_ts" -le "$now" ]; then
+            days=$(( (now - end_ts) / 86400 ))
+            STATE+=("renew")
+            need=$((need + 1))
+            echo -e "  ${RED}✗${RESET} ${BOLD}${name}${RESET}  → ${RED}$(t ssl_check_expired "$days")${RESET}"
+        elif [ $(( (end_ts - now) / 86400 )) -le 30 ]; then
+            days=$(( (end_ts - now) / 86400 ))
+            STATE+=("renew")
+            need=$((need + 1))
+            echo -e "  ${YELLOW}!${RESET} ${BOLD}${name}${RESET}  → ${YELLOW}$(t ssl_check_soon "$days")${RESET}"
+        else
+            days=$(( (end_ts - now) / 86400 ))
+            STATE+=("ok")
+            ok=$((ok + 1))
+            echo -e "  ${GREEN}✓${RESET} ${BOLD}${name}${RESET}  → ${GREEN}$(t ssl_check_ok "$days")${RESET}"
+        fi
+    done < <(sudo find "$live" -mindepth 1 -maxdepth 1 -type d | sort)
+
+    if [ "$total" -eq 0 ]; then
+        echo -e "${YELLOW}$(t ssl_check_none)${RESET}"
+        return
+    fi
+    echo ""
+    echo -e "  ${CYAN}$(t ssl_check_summary "$total" "$ok" "$need")${RESET}"
+    echo ""
+
+    local ans force=0
+    read -rp "$(t ssl_check_prompt)" ans
+    case "$ans" in
+        [nN]) return ;;
+        [aA]) force=1 ;;
+    esac
+
+    local i renewed=0 failed=0 out
+    for ((i = 0; i < ${#NAMES[@]}; i++)); do
+        if [ "$force" -eq 0 ] && [ "${STATE[$i]}" = "ok" ]; then
+            continue
+        fi
+        echo -e "  ${CYAN}$(t ssl_check_renewing "${NAMES[$i]}")${RESET}"
+        if [ "$force" -eq 1 ]; then
+            out=$(sudo certbot renew --cert-name "${NAMES[$i]}" --force-renewal 2>&1)
+        else
+            out=$(sudo certbot renew --cert-name "${NAMES[$i]}" 2>&1)
+        fi
+        if [ $? -eq 0 ]; then
+            renewed=$((renewed + 1))
+            echo -e "    ${GREEN}✓ $(t ssl_check_renew_ok)${RESET}"
+        else
+            failed=$((failed + 1))
+            echo -e "    ${RED}✗ $(t ssl_check_renew_fail)${RESET}"
+            printf '%s\n' "$out" | tail -n 4 | sed 's/^/      /'
+        fi
+    done
+
+    if command -v nginx >/dev/null 2>&1 && sudo nginx -t >/dev/null 2>&1; then
+        sudo systemctl reload nginx >/dev/null 2>&1 || true
+    fi
+    echo ""
+    if [ "$renewed" -eq 0 ] && [ "$failed" -eq 0 ]; then
+        echo -e "  ${GREEN}${BOLD}$(t ssl_check_nothing)${RESET}"
+    else
+        echo -e "  ${GREEN}${BOLD}$(t ssl_check_done "$renewed" "$failed")${RESET}"
+    fi
+    if shopvpn_ensure_ssl_autorenew; then
+        echo -e "  ${GREEN}$(t ssl_autorenew_ok)${RESET}"
+    else
+        echo -e "  ${YELLOW}$(t ssl_autorenew_warn)${RESET}"
+    fi
+}
+
+# ---------------------------------------------------------------------------
 # Main menu / منوی اصلی
 # ---------------------------------------------------------------------------
 while true; do
@@ -3580,6 +3704,7 @@ while true; do
     menu_item 23 menu_18
     menu_item 24 menu_19 "$RED"
     menu_item 25 menu_20
+    menu_item 41 menu_ssl_check "$YELLOW"
     menu_section sec_api
     menu_item 26 menu_24
     menu_item 27 menu_25 "$RED"
@@ -3649,6 +3774,7 @@ while true; do
         38) setup_bot_mode; pause ;;
         39) change_admin_panel_credentials; pause ;;
         40) telegram_accounts_menu ;;
+        41) check_all_ssl; pause ;;
         [Ss]) web_store_status; pause ;;
         [Dd]) dedicated_sub_status; pause ;;
         [Ll]) toggle_lang ;;
