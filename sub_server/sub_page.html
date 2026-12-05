@@ -137,7 +137,8 @@ header,#notes{grid-column:1/-1}
 .ap.rec{border-color:var(--ink)}
 .at{display:flex;align-items:center;gap:8px}.at b{font-weight:800;font-size:16px}
 .ap p{margin:2px 0 12px;color:var(--mute);font-size:13.5px}
-.ab{display:flex;gap:8px}
+.ab{display:flex;gap:8px;flex-wrap:wrap}
+.ma{margin:0 0 12px}.ma .mt{font-size:12px;color:var(--mute);font-weight:700}.ma .at{flex-wrap:wrap}.ma p{margin:2px 0 10px}
 .badge{font-size:11px;border:1px solid var(--ink);border-radius:999px;padding:0 9px}
 .empty{color:var(--mute);font-size:14px;margin:0}
 @media(min-width:960px){.al{grid-template-columns:1fr 1fr}}
@@ -270,6 +271,7 @@ html:root[data-style="cyberpunk"]{--rc:8px;--bg:#06060d;--ink:#e6fbff;--mute:#7f
 <section class="go">
   <h2>اتصال با یک لمس</h2>
   <p id="gop"></p>
+  <div class="ap ma rec" id="mainapp" hidden><span class="mt" id="matitle"></span><div class="at"><b id="man"></b><span class="badge" id="mabadge" hidden></span></div><p id="mad"></p><div class="ab" id="mab"></div></div>
   <a class="cta" id="cta" href="#"></a>
   <ol class="steps"><li>نصب برنامه</li><li>زدن دکمه بالا</li><li>اتصال</li></ol>
   <div class="sub"><code id="sublink"></code><button class="sm k" id="copysub">کپی</button><button class="sm" id="subqr" hidden>QR</button></div>
@@ -437,9 +439,21 @@ const deep=a=>{
   return a.add+encodeURIComponent(D.sub);
 };
 const mineApps=D.apps[mine]||[];
-const first=mineApps.find(a=>a.add)||mineApps[0];
+const mainCfg=D.main||{};
+const mainApp=(mainCfg.apps||{})[mine]||null;
+const first=mainApp||mineApps.find(a=>a.add)||mineApps[0];
+function renderMain(show,title,app){
+  const box=$('#mainapp');
+  if(!show||!app){box.hidden=true;return}
+  box.hidden=false;
+  $('#matitle').textContent=title||'نرم‌افزار اصلی';
+  $('#man').textContent=app.n;
+  $('#mad').textContent=app.d||'';$('#mad').hidden=!app.d;
+  $('#mab').innerHTML=(app.add?`<a class="sm k" href="${esc(deep(app))}">افزودن اشتراک</a>`:'')+(app.dl?`<a class="sm" href="${esc(app.dl)}" target="_blank" rel="noopener noreferrer">دریافت نرم‌افزار</a>`:'');
+}
+renderMain(mainCfg.show!==false,mainCfg.title,mainApp);
 if(first){
-  $('#cta').textContent='افزودن به '+first.n;
+  $('#cta').textContent=(first.add?'افزودن به ':'دانلود ')+first.n;
   $('#cta').href=deep(first);
   $('#gop').textContent='برنامه‌ی پیشنهادی برای '+PL[mine]+(first.add?'، اشتراک خودکار اضافه می‌شود.':'، بعد از نصب لینک اشتراک را در برنامه وارد کنید.');
 }else{
@@ -584,6 +598,14 @@ if(previewMode){
     if(b.theme==='light'||b.theme==='dark') root.dataset.theme=b.theme; else delete root.dataset.theme;
     applyVisualStyle(b);
     const notes=$('#notes'); notes.innerHTML=b.notice?`<div class="note"><span>🔔</span><span>${esc(b.notice)}</span></div>`:'';
+    if(b.main){
+      let pa=(mainCfg.apps||{})[mine]||null;
+      String(b.main.raw||'').split('\n').forEach(ln=>{
+        const f=ln.split('|').map(x=>x.trim());
+        if(f.length>=5&&f[0].toLowerCase()===mine&&f[1]){pa={n:f[1],d:f[2],add:f[3]==='-'?'':f[3],dl:f[4]==='-'?'':f[4],fmt:pa&&pa.n===f[1]?pa.fmt:undefined}}
+      });
+      renderMain(b.main.show!==false,b.main.title,pa);
+    }
     const show=Object.assign({configs:true,chart:true,qr:true,apps:true,faq:true},b.show||{});
     $('#cfgsec').hidden=!show.configs;
     $('#chartbox').hidden=!show.chart;
