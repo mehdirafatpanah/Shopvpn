@@ -145,6 +145,9 @@ class RebeccaProvider(BasePanelProvider):
                 current.get("data_limit"), current.get("used_traffic"), add_volume_gb, reset_usage, preserve_remaining,
                 unlimited=unlimited_volume,
             )
+            # تمدید کامل با ریست: مصرف باید «قبل از» اعمال سقف جدید صفر شود؛ وگرنه پنل کاربر را همان لحظه limited/disabled می‌کند.
+            if reset_usage:
+                await self._call(session, "POST", f"user/{username}/reset", "ریست مصرف")
             _, data = await self._call(
                 session, "PUT", f"user/{username}", "بروزرسانی کاربر",
                 json=(
@@ -154,11 +157,6 @@ class RebeccaProvider(BasePanelProvider):
                     {"data_limit": new_limit, "expire": new_expire, "status": "active"}
                 ),
             )
-            if reset_usage:
-                try:
-                    await self._call(session, "POST", f"user/{username}/reset", "ریست مصرف")
-                except PanelError:
-                    pass
         return self._result(data, username)
 
     async def test_connection(self) -> bool:

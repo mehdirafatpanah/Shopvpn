@@ -507,6 +507,55 @@ class PasarguardProvider(BasePanelProvider):
             except (aiohttp.ClientError, asyncio.TimeoutError) as e:
                 raise PanelError(f"خطا در اتصال به پنل: {e or 'پاسخی از سرور در زمان مقرر دریافت نشد (timeout)'}") from e
 
+    async def _reset_usage_strict(self, session, headers, username: str):
+        """ریست مصرف کاربر؛ برخلاف قبل، خطای پنل نادیده گرفته نمی‌شود."""
+        try:
+            async with session.post(
+                f"{self._base_url()}/api/user/{username}/reset", headers=headers,
+                timeout=aiohttp.ClientTimeout(total=20),
+            ) as resp:
+                if resp.status >= 400:
+                    text = await resp.text()
+                    raise PanelError(f"خطا در ریست مصرف کاربر روی پنل (کد {resp.status}): {text[:300]}")
+        except (aiohttp.ClientError, asyncio.TimeoutError) as e:
+            raise PanelError(f"خطا در اتصال به پنل: {e or 'پاسخی از سرور در زمان مقرر دریافت نشد (timeout)'}") from e
+
+    async def _ensure_reset_applied(self, session, headers, username: str, payload: dict, data: dict) -> dict:
+        """بعد از تمدید کامل: اگر مصرف هنوز صفر نیست یا کاربر limited/expired/disabled شده، دوباره ریست و فعال می‌کند."""
+        try:
+            async with session.get(
+                f"{self._base_url()}/api/user/{username}", headers=headers,
+                timeout=aiohttp.ClientTimeout(total=20),
+            ) as resp:
+                if resp.status >= 400:
+                    return data
+                after = await resp.json()
+        except (aiohttp.ClientError, asyncio.TimeoutError):
+            return data
+        used = int(after.get("used_traffic") or 0)
+        status = str(after.get("status", "")).lower()
+        wanted = str(payload.get("status", "active")).lower()
+        limit = int(payload.get("data_limit") or 0)
+        status_ok = status in (wanted, "active", "on_hold")
+        # مصرف کمِ لحظه‌ای بعد از ریست (ترافیک زنده) مشکلی نیست؛ مشکل وقتی است که مصرف هنوز به سقف رسیده باشد.
+        usage_bad = used > 0 and limit > 0 and used >= limit
+        if status_ok and not usage_bad:
+            return after
+        if usage_bad:
+            await self._reset_usage_strict(session, headers, username)
+        fix = {k: payload[k] for k in ("data_limit", "expire", "status", "on_hold_expire_duration") if k in payload}
+        try:
+            async with session.put(
+                f"{self._base_url()}/api/user/{username}", json=fix, headers=headers,
+                timeout=aiohttp.ClientTimeout(total=20),
+            ) as resp:
+                if resp.status >= 400:
+                    text = await resp.text()
+                    raise PanelError(f"خطا در فعال‌سازی مجدد کاربر بعد از ریست (کد {resp.status}): {text[:300]}")
+                return await resp.json()
+        except (aiohttp.ClientError, asyncio.TimeoutError) as e:
+            raise PanelError(f"خطا در اتصال به پنل: {e or 'پاسخی از سرور در زمان مقرر دریافت نشد (timeout)'}") from e
+
     async def update_user(self, username: str, add_volume_gb: float = 0, add_days: int = 0,
                            reset_usage: bool = False, preserve_remaining: bool = False,
                            unlimited_volume: bool = False,
@@ -557,6 +606,12 @@ class PasarguardProvider(BasePanelProvider):
                 payload = {"data_limit": new_limit, "expire": new_expire, "status": "active"}
             if user_limit is not None:
                 payload["hwid_limit"] = int(user_limit)
+            # تمدید کامل با ریست: مصرف باید «قبل از» اعمال سقف جدید صفر شود. اگر اول سقف جدید (مثلاً ۱۰ گیگ)
+            # روی کاربری با مصرف ۲۸ گیگ اعمال شود، پنل همان لحظه کاربر را limited/disabled می‌کند و ریست
+            # بعدی (که قبلاً خطایش هم نادیده گرفته می‌شد) سرویس را برنمی‌گرداند.
+            # سقف جدید از قبل (روی داده‌ی current) محاسبه شده، پس ریستِ زودتر روی محاسبه اثری ندارد.
+            if reset_usage:
+                await self._reset_usage_strict(session, headers, username)
             try:
                 async with session.put(
                     f"{self._base_url()}/api/user/{username}", json=payload, headers=headers,
@@ -570,14 +625,8 @@ class PasarguardProvider(BasePanelProvider):
                 raise PanelError(f"خطا در اتصال به پنل: {e or 'پاسخی از سرور در زمان مقرر دریافت نشد (timeout)'}") from e
 
             if reset_usage:
-                try:
-                    async with session.post(
-                        f"{self._base_url()}/api/user/{username}/reset", headers=headers,
-                        timeout=aiohttp.ClientTimeout(total=20),
-                    ):
-                        pass
-                except aiohttp.ClientError:
-                    pass
+                # تایید نهایی: مصرف واقعاً صفر شده و کاربر فعال است؛ وگرنه یک بار دیگر ریست و فعال‌سازی.
+                data = await self._ensure_reset_applied(session, headers, username, payload, data)
 
         sub_url = data.get("subscription_url") or ""
         if sub_url.startswith("/"):

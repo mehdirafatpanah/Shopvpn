@@ -425,6 +425,18 @@ class MarzbanProvider(BasePanelProvider):
                 }
             else:
                 payload = {"data_limit": new_limit, "expire": new_expire, "status": "active"}
+            # تمدید کامل با ریست: مصرف باید «قبل از» اعمال سقف جدید صفر شود؛ وگرنه پنل کاربر را همان لحظه limited/disabled می‌کند.
+            if reset_usage:
+                try:
+                    async with session.post(
+                        f"{self._base_url()}/api/user/{username}/reset", headers=headers,
+                        timeout=aiohttp.ClientTimeout(total=20),
+                    ) as rresp:
+                        if rresp.status >= 400:
+                            rtext = await rresp.text()
+                            raise PanelError(f"خطا در ریست مصرف کاربر روی پنل (کد {rresp.status}): {rtext[:300]}")
+                except (aiohttp.ClientError, asyncio.TimeoutError) as e:
+                    raise PanelError(f"خطا در اتصال به پنل: {e or 'پاسخی از سرور در زمان مقرر دریافت نشد (timeout)'}") from e
             try:
                 async with session.put(
                     f"{self._base_url()}/api/user/{username}", json=payload, headers=headers,
@@ -436,16 +448,6 @@ class MarzbanProvider(BasePanelProvider):
                     data = await resp.json()
             except (aiohttp.ClientError, asyncio.TimeoutError) as e:
                 raise PanelError(f"خطا در اتصال به پنل: {e or 'پاسخی از سرور در زمان مقرر دریافت نشد (timeout)'}") from e
-
-            if reset_usage:
-                try:
-                    async with session.post(
-                        f"{self._base_url()}/api/user/{username}/reset", headers=headers,
-                        timeout=aiohttp.ClientTimeout(total=20),
-                    ):
-                        pass
-                except aiohttp.ClientError:
-                    pass
 
         sub_url = data.get("subscription_url") or ""
         if sub_url.startswith("/"):
