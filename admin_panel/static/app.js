@@ -4994,10 +4994,11 @@ async function openServiceManagerModal(ccId, onChange, shared) {
           if (!info.destinations.length && !prods.length) { toast('پنل یا محصول مقصدی برای انتقال وجود ندارد.', true); return; }
           openModal('🚚 انتقال سرویس به پنل دیگر', `
             <p class="card-sub">حجم و زمان باقی‌مانده روی پنل مقصد ساخته می‌شود و رکورد سرویس به آن پنل منتقل می‌شود. اگر انتقال شکست بخورد، سرویس قبلی دست‌نخورده می‌ماند.</p>
-            <label class="field"><span>محصول مقصد (اشتراک با نام این محصول نمایش داده می‌شود)</span><select class="input" id="mg-prod"><option value="">— فقط تغییر پنل، بدون تغییر محصول —</option>${prods.map(x => `<option value="${x.kind}:${x.id}" data-panel="${x.panel_id}">${x.kind === 'custom' ? '🛠 ' : '🛒 '}${esc(x.name)}</option>`).join('')}</select></label>
+            <label class="field"><span>محصول مقصد (اشتراک با نام این محصول نمایش داده می‌شود)</span><select class="input" id="mg-prod"><option value="">— فقط تغییر پنل، بدون تغییر محصول —</option>${prods.map(x => `<option value="${x.kind}:${x.id}" data-panel="${x.panel_id}">${x.kind === 'custom' ? '🛠 ' : '🛒 '}${esc((x.category ? x.category + ' › ' : '') + x.name)}</option>`).join('')}</select></label>
             <label class="field"><span>پنل مقصد</span><select class="input" id="mg-dest">${info.destinations.map(x => `<option value="${x.id}">${esc(x.name)} (${esc(x.type_label)})</option>`).join('')}</select></label>
             <label class="field field-row"><input type="checkbox" id="mg-notify" checked><span>ارسال پیام و لینک ساب جدید به کاربر</span></label>
-            <label class="field field-row"><input type="checkbox" id="mg-disable"><span>غیرفعال‌کردن کاربر قدیمی روی پنل مبدأ (حذف نمی‌شود)</span></label>
+            <label class="field field-row"><input type="checkbox" id="mg-delete" checked><span>🗑 حذف اشتراک از پنل مبدأ پس از تأیید موفقیت انتقال (اگر انتقال ناموفق باشد، اشتراک مبدأ حفظ می‌شود)</span></label>
+            <label class="field field-row"><input type="checkbox" id="mg-disable"><span>غیرفعال‌کردن کاربر قدیمی روی پنل مبدأ (فقط وقتی حذف نشود)</span></label>
             <button class="btn btn-primary" id="mg-run" style="margin-top:10px">انتقال</button>`, (mb, closeMg) => {
             const prodSel = $('#mg-prod', mb), destSel = $('#mg-dest', mb);
             prodSel.onchange = () => {
@@ -5016,9 +5017,10 @@ async function openServiceManagerModal(ccId, onChange, shared) {
                   product_kind: pk, product_id: Number(pid),
                   notify_users: $('#mg-notify', mb).checked,
                   disable_old: $('#mg-disable', mb).checked,
+                  delete_old: $('#mg-delete', mb).checked,
                 });
                 closeMg();
-                done(`سرویس به «${r.dest_name}»${r.product_name ? ` (محصول «${r.product_name}»)` : ''} منتقل شد${r.estimated ? ' (حجم باقی‌مانده تخمینی)' : ''}.`);
+                done(`سرویس به «${r.dest_name}»${r.product_name ? ` (محصول «${r.product_name}»)` : ''} منتقل شد${r.estimated ? ' (حجم باقی‌مانده تخمینی)' : ''}${r.old_deleted ? ' و از پنل مبدأ حذف شد' : ''}.${r.old_delete_failed ? ' ⚠️ حذف از پنل مبدأ انجام نشد؛ اشتراک مبدأ حفظ شد.' : ''}`);
               } catch (e) { handleErr(e); btnRun.disabled = false; btnRun.textContent = 'انتقال'; }
             };
           });
@@ -7723,9 +7725,12 @@ function injectTicketsToolbar(total, deps, keepFocus) {
 async function showTicketDepartments() {
   let deps;
   try { deps = await apiGet('/ticket-departments'); } catch (e) { handleErr(e); return; }
+  const depColorOpts = cur => [['', '⚪ پیش‌فرض'], ['primary', '🔵 آبی'], ['success', '🟢 سبز'], ['danger', '🔴 قرمز']].map(([v, l]) => `<option value="${v}" ${v === (cur || '') ? 'selected' : ''}>${l}</option>`).join('');
   const rowsHtml = d => `
     <tr data-dep="${d.id}">
+      <td><input class="input dep-emoji" value="${esc(d.emoji || '')}" maxlength="8" placeholder="🧩" style="width:64px;text-align:center"></td>
       <td><input class="input dep-name" value="${esc(d.name)}" style="min-width:120px"></td>
+      <td><select class="input dep-color" style="width:auto;min-width:96px">${depColorOpts(d.button_color)}</select></td>
       <td><input class="input dep-order mono" type="number" value="${Number(d.sort_order || 0)}" style="width:80px"></td>
       <td class="mono">${fmt(d.ticket_count || 0)}</td>
       <td><label style="display:flex;gap:6px;align-items:center"><input type="checkbox" class="dep-active" ${d.is_active ? 'checked' : ''}> فعال</label></td>
@@ -7737,11 +7742,13 @@ async function showTicketDepartments() {
   openModal('🧩 دسته‌بندی‌های تیکت', `
     <p class="card-sub" style="margin:0 0 10px">این دسته‌ها هنگام ثبت تیکت به کاربر نشان داده می‌شوند. دسته‌ی غیرفعال دیگر قابل انتخاب نیست ولی تیکت‌های قبلی‌اش می‌مانند. با حذف یک دسته، تیکت‌هایش بدون دسته می‌شوند (حذف نمی‌شوند).</p>
     <div class="table-wrap"><table>
-      <thead><tr><th>نام</th><th>ترتیب</th><th>تعداد تیکت</th><th>وضعیت</th><th></th></tr></thead>
-      <tbody id="dep-rows">${deps.map(rowsHtml).join('') || '<tr><td colspan="5" class="empty-state">دسته‌ای نیست</td></tr>'}</tbody>
+      <thead><tr><th>ایموجی</th><th>نام</th><th>رنگ دکمه</th><th>ترتیب</th><th>تعداد تیکت</th><th>وضعیت</th><th></th></tr></thead>
+      <tbody id="dep-rows">${deps.map(rowsHtml).join('') || '<tr><td colspan="7" class="empty-state">دسته‌ای نیست</td></tr>'}</tbody>
     </table></div>
     <div style="display:flex;gap:8px;margin-top:12px;flex-wrap:wrap">
+      <input class="input" id="dep-new-emoji" maxlength="8" placeholder="🧩" title="ایموجی (خالی = 🧩)" style="width:64px;text-align:center">
       <input class="input" id="dep-new-name" placeholder="نام دسته‌ی جدید..." style="flex:1;min-width:160px">
+      <select class="input" id="dep-new-color" title="رنگ دکمه در ربات" style="width:auto;min-width:96px">${depColorOpts('')}</select>
       <button class="btn btn-primary" id="dep-add">➕ افزودن</button>
     </div>
   `, (body, close) => {
@@ -7749,7 +7756,7 @@ async function showTicketDepartments() {
     $('#dep-add', body).addEventListener('click', async () => {
       const name = $('#dep-new-name', body).value.trim();
       if (!name) return toast('نام دسته را وارد کن.', true);
-      try { await apiPost('/ticket-departments', { name }); toast('دسته اضافه شد.'); reload(); } catch (e) { handleErr(e); }
+      try { await apiPost('/ticket-departments', { name, emoji: $('#dep-new-emoji', body).value.trim(), button_color: $('#dep-new-color', body).value }); toast('دسته اضافه شد.'); reload(); } catch (e) { handleErr(e); }
     });
     $$('tr[data-dep]', body).forEach(tr => {
       const id = tr.dataset.dep;
@@ -7757,6 +7764,8 @@ async function showTicketDepartments() {
         try {
           await apiPut(`/ticket-departments/${id}`, {
             name: $('.dep-name', tr).value.trim(),
+            emoji: $('.dep-emoji', tr).value.trim(),
+            button_color: $('.dep-color', tr).value,
             sort_order: Number($('.dep-order', tr).value || 0),
             is_active: $('.dep-active', tr).checked,
           });
@@ -10193,6 +10202,7 @@ async function paygSettingsHtml() {
         <b>نام اشتراک</b><div class="card-sub">نامی که به‌جای «Pay As You Go» در دکمه، متن‌های ربات و نام سرویس‌های ساخته‌شده به کاربر نشان داده می‌شود. خالی = نام پیش‌فرض.</div>
         <label class="field"><span>ایموجی دکمه‌ی پرداخت به‌ازای مصرف</span><input class="input" type="text" id="payg-emoji" maxlength="${Number(d.payg_emoji_max)}" placeholder="${esc(d.payg_emoji_default)}" value="${esc(d.payg_emoji || '')}"><span class="card-sub">روی دکمه‌ی منوی ربات و مینی‌اپ نمایش داده می‌شود. خالی = ${esc(d.payg_emoji_default)}</span></label>
         <label class="field"><span>نام اشتراک پرداخت به‌ازای مصرف</span><input class="input" type="text" id="payg-name" maxlength="${Number(d.payg_name_max)}" placeholder="${esc(d.payg_name_default)}" value="${esc(d.payg_name || '')}"></label>
+        <label class="field"><span>رنگ دکمه‌ی پرداخت به‌ازای مصرف</span><select class="input" id="payg-color">${[['success', '🟢 سبز (پیش‌فرض)'], ['primary', '🔵 آبی'], ['danger', '🔴 قرمز'], ['', '⚪ بدون رنگ']].map(([v, l]) => `<option value="${v}" ${v === (d.payg_color || '') ? 'selected' : ''}>${l}</option>`).join('')}</select><span class="card-sub">روی دکمه‌ی منوی ربات و مینی‌اپ اعمال می‌شود.</span></label>
         <b>هشدار اول مصرف اعتبار</b><div class="card-sub">وقتی مصرف کاربر از اعتبار کیف پولش (از آخرین شارژ) به این حد رسید یا از آن گذشت، ربات پیام هشدار اول را می‌فرستد. مقدار ۰ = خاموش.</div>
         <label class="field"><span>نوع آستانه</span><select class="input" id="payg-alert1-mode"><option value="percent" ${d.alert1_mode === 'percent' ? 'selected' : ''}>درصد اعتبار مصرف‌شده</option><option value="toman" ${d.alert1_mode === 'toman' ? 'selected' : ''}>مبلغ مصرف‌شده (تومان)</option></select></label>
         <label class="field"><span id="payg-alert1-unit">${d.alert1_mode === 'percent' ? 'آستانه (۰ تا ۱۰۰ درصد)' : 'آستانه (تومان)'}</span><input class="input" type="number" min="0" dir="ltr" id="payg-alert1-value" value="${Number(d.alert1_value || 0)}"></label>
@@ -10264,6 +10274,7 @@ function paygBindSettings() {
         min_balance: parseInt($('#payg-min-balance', root).value, 10) || 0,
         payg_name: $('#payg-name', root).value,
         payg_emoji: $('#payg-emoji', root).value,
+        payg_color: $('#payg-color', root).value,
         retention_days: parseInt($('#payg-retention', root).value, 10) || 0,
         alert1_mode: $('#payg-alert1-mode', root).value,
         alert1_value: parseInt($('#payg-alert1-value', root).value, 10) || 0,
@@ -11227,6 +11238,7 @@ async function openPanelAdvancedModal(serverId) {
     s.has_backup && isOwner ? '<button class="btn btn-sm" id="pa-backup">💾 دانلود بکاپ پنل</button>' : '',
     s.has_backup && isOwner ? '<button class="btn btn-sm" id="pa-restore-btn">♻️ بازیابی از بکاپ</button>' : '',
     isOwner && s.migration_supported ? '<button class="btn btn-sm" id="pa-migrate">🚚 مهاجرت کاربران به پنل دیگر</button>' : '',
+    '<button class="btn btn-sm btn-danger" id="pa-purge-expired">🧹 حذف اکانت‌های منقضی (ساخته‌شده توسط ربات)</button>',
   ].filter(Boolean).join('');
 
   openModal(`⚙️ تنظیمات پیشرفته: ${esc(s.name)}`, `
@@ -11369,6 +11381,19 @@ async function openPanelAdvancedModal(serverId) {
       finally { btn.disabled = false; }
     });
     $('#pa-migrate', body)?.addEventListener('click', () => { close(); openPanelMigrationModal(serverId); });
+    $('#pa-purge-expired', body)?.addEventListener('click', async e => {
+      const btn = e.currentTarget;
+      btn.disabled = true;
+      try {
+        const info = await apiGet(`/panel-servers/${serverId}/expired-accounts`);
+        if (!info.total) { toast('اکانت منقضی‌ای برای حذف روی این پنل نیست.'); return; }
+        if (!confirm(`${fmt(info.total)} اکانت منقضی (سرویس: ${fmt(info.services)} | تست: ${fmt(info.tests)}) هم از روی پنل VPN و هم از ربات حذف می‌شود. فقط اکانت‌هایی که از طریق ربات ساخته شده‌اند؛ اکانت‌های ساخته‌شده مستقیم روی پنل دست نمی‌خورند. این کار غیرقابل بازگشت است. ادامه می‌دهید؟`)) return;
+        const r = await apiPost(`/panel-servers/${serverId}/purge-expired`);
+        toast(`${fmt(r.deleted)} اکانت حذف شد${r.failed ? ` | ${fmt(r.failed)} ناموفق` : ''}.`);
+        if (r.failed && r.errors && r.errors.length) alert('نمونه خطاها:\n' + r.errors.join('\n'));
+      } catch (err) { handleErr(err); }
+      finally { btn.disabled = false; }
+    });
   }, { wide: true });
 }
 
@@ -11379,6 +11404,7 @@ async function openPanelMigrationModal(serverId) {
   const optDefs = [
     ['notify_users', '📩 ارسال پیام و لینک جدید به کاربران', true],
     ['retarget_sales', '🛒 فروش جدید هم روی پنل مقصد باشد', true],
+    ['delete_old', '🗑 حذف کاربران قدیمی از پنل مبدأ پس از تأیید موفقیت انتقال', false],
     ['disable_old', '⛔ غیرفعال‌کردن کاربران قدیمی روی پنل مبدأ', false],
     ['allow_estimate', '🧮 اگر پنل مبدأ در دسترس نبود، حجم را از دیتابیس تخمین بزن', true],
   ];
