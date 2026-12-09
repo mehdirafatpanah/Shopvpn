@@ -42,6 +42,7 @@ AI_DESC_PROMPT = (
 
 import account_naming
 import emoji_prefs
+import premium_emoji
 import keyboards as kb
 from database import Database, MENU_BUTTON_META
 from config import RESELLER_DBS_DIR, resolve_db_path, ADMIN_PANEL_URL, BOT_TOKEN, DB_PATH as MAIN_DB_PATH
@@ -110,6 +111,7 @@ from states import (
     AdminAddCategory,
     AdminCategoryDescription,
     AdminEmojiEdit,
+    AdminPremiumEmoji,
     AdminCategoryColor,
     AdminAddProduct,
     AdminEditProduct,
@@ -9321,6 +9323,57 @@ def create_admin_router(db, is_main_bot: bool = True, bot_manager=None) -> Route
         )
         await call.answer(db.get_text('handlers_admin.auto_d5ebb39c', 'وضعیت تغییر کرد.'))
 
+    @router.callback_query(F.data.startswith("adm_panel_expired:"))
+    async def cb_admin_panel_expired_ask(call: CallbackQuery):
+        if not full_access_bot:
+            return await deny_reseller_panel_access(call)
+        if not senior_admin_only(call.from_user.id):
+            return await deny_mid(call)
+        server_id = callback_id(call.data, "adm_panel_expired")
+        server = await asyncio.to_thread(db.get_panel_server, server_id) if server_id else None
+        if not server:
+            await call.answer(tr("سرور یافت نشد."), show_alert=True)
+            return
+        import cleanup_loop
+        info = await asyncio.to_thread(cleanup_loop.expired_accounts_summary, db, server_id)
+        if not info["total"]:
+            await call.answer(tr("اکانت منقضی‌ای برای حذف روی این پنل نیست."), show_alert=True)
+            return
+        await safe_edit(
+            call,
+            tr(f"🧹 پنل «{server['name']}»\n\n"
+               f"{info['total']} اکانت منقضی (📦 سرویس: {info['services']} | 🧪 تست: {info['tests']}) "
+               "هم از روی پنل VPN و هم از ربات حذف می‌شود.\n"
+               "فقط اکانت‌هایی که از طریق ربات ساخته شده‌اند؛ اکانت‌های ساخته‌شده مستقیم روی پنل دست نمی‌خورند. "
+               "اکانت‌های نامحدود، شروع‌نشده (On-hold) و دارای تمدید خودکار هم حذف نمی‌شوند.\n"
+               "این کار غیرقابل بازگشت است. مطمئنید؟"),
+            reply_markup=kb.panel_expired_purge_confirm_kb(server_id),
+        )
+        await call.answer()
+
+    @router.callback_query(F.data.startswith("adm_panel_expired_ok:"))
+    async def cb_admin_panel_expired_confirm(call: CallbackQuery):
+        if not full_access_bot:
+            return await deny_reseller_panel_access(call)
+        if not senior_admin_only(call.from_user.id):
+            return await deny_mid(call)
+        server_id = callback_id(call.data, "adm_panel_expired_ok")
+        server = await asyncio.to_thread(db.get_panel_server, server_id) if server_id else None
+        if not server:
+            await call.answer(tr("سرور یافت نشد."), show_alert=True)
+            return
+        await call.answer(tr("در حال حذف..."))
+        import cleanup_loop
+        result = await cleanup_loop.purge_expired_for_panel(db, server_id, f"ادمین {call.from_user.id} (بات)")
+        await asyncio.to_thread(
+            db.log_admin_action, call.from_user.id, "panel_purge_expired",
+            f"پنل #{server_id}: {result['deleted']} حذف، {result['failed']} ناموفق از {result['total']} منقضی (بات)",
+        )
+        text = tr(f"✅ {result['deleted']} اکانت منقضی از پنل «{server['name']}» حذف شد.")
+        if result["failed"]:
+            text += tr(f"\n❌ ناموفق: {result['failed']} (جزئیات در لاگ)")
+        await safe_edit(call, text, reply_markup=kb.panel_server_view_kb(server))
+
     @router.callback_query(F.data.startswith("adm_panel_server_delete:"))
     async def cb_admin_panel_server_delete(call: CallbackQuery):
         if not full_access_bot:
@@ -11997,6 +12050,198 @@ def create_admin_router(db, is_main_bot: bool = True, bot_manager=None) -> Route
         await asyncio.to_thread(db.log_admin_action, message.from_user.id, "emoji_setting", f"{key}")
         await state.clear()
         await message.answer(tr("✅ ذخیره شد."), reply_markup=kb.admin_emoji_menu_kb(db))
+
+    def _premium_emoji_menu_text() -> str:
+        enabled = db.get_setting(premium_emoji.KEY_ENABLED, "0") == "1"
+        count = len(premium_emoji.load_map(db))
+        status = tr("فعال") if enabled else tr("خاموش")
+        return (
+            f"{tr('💎 ایموجی پرمیوم')}\n\n"
+            f"{tr('وضعیت')}: {status}\n"
+            f"{tr('تعداد ایموجی‌های وصل‌شده')}: {count}\n\n"
+            + tr("هر ایموجی معمولی که به یک ایموجی پرمیوم وصل شود، در همه‌ی پیام‌ها و دکمه‌های شیشه‌ای ربات با نسخه‌ی پرمیومش نمایش داده می‌شود. برای نمایش، حساب مالک ربات باید Telegram Premium داشته باشد.")
+        )
+
+    async def _show_premium_emoji_menu(call: CallbackQuery, state: FSMContext):
+        await state.clear()
+        text = await asyncio.to_thread(_premium_emoji_menu_text)
+        markup = await asyncio.to_thread(kb.admin_premium_emoji_kb, db)
+        await replace_admin_view(call, text, reply_markup=markup)
+
+    @router.callback_query(F.data == "adm_premium_emoji")
+    async def cb_admin_premium_emoji(call: CallbackQuery, state: FSMContext):
+        if not senior_admin_only(call.from_user.id):
+            return await deny_mid(call)
+        await _show_premium_emoji_menu(call, state)
+        await call.answer()
+
+    @router.callback_query(F.data == "adm_pe_toggle")
+    async def cb_admin_pe_toggle(call: CallbackQuery, state: FSMContext):
+        if not senior_admin_only(call.from_user.id):
+            return await deny_mid(call)
+        current = await asyncio.to_thread(db.get_setting, premium_emoji.KEY_ENABLED, "0")
+        new_value = "0" if current == "1" else "1"
+        await asyncio.to_thread(db.set_setting, premium_emoji.KEY_ENABLED, new_value)
+        premium_emoji.invalidate(db)
+        await asyncio.to_thread(db.log_admin_action, call.from_user.id, "premium_emoji", f"enabled={new_value}")
+        await _show_premium_emoji_menu(call, state)
+        await call.answer(tr("✅ ایموجی پرمیوم فعال شد") if new_value == "1" else tr("✅ ایموجی پرمیوم خاموش شد"))
+
+    @router.callback_query(F.data == "adm_pe_btn_toggle")
+    async def cb_admin_pe_btn_toggle(call: CallbackQuery, state: FSMContext):
+        if not senior_admin_only(call.from_user.id):
+            return await deny_mid(call)
+        current = await asyncio.to_thread(db.get_setting, premium_emoji.KEY_BUTTONS, "1")
+        new_value = "0" if current == "1" else "1"
+        await asyncio.to_thread(db.set_setting, premium_emoji.KEY_BUTTONS, new_value)
+        premium_emoji.invalidate(db)
+        await _show_premium_emoji_menu(call, state)
+        await call.answer(tr("✅ ذخیره شد"))
+
+    @router.callback_query(F.data == "adm_pe_add")
+    async def cb_admin_pe_add(call: CallbackQuery, state: FSMContext):
+        if not senior_admin_only(call.from_user.id):
+            return await deny_mid(call)
+        await state.set_state(AdminPremiumEmoji.waiting_message)
+        await safe_edit(
+            call,
+            tr("یک پیام بفرست که ایموجی‌های پرمیوم داخلش باشد (می‌توانی چند ایموجی را در یک پیام بفرستی). هر ایموجی پرمیوم به ایموجی معمولیِ همان‌جا وصل می‌شود."),
+            reply_markup=kb.admin_back_kb("adm_premium_emoji"),
+        )
+        await call.answer()
+
+    @router.message(AdminPremiumEmoji.waiting_message)
+    async def process_admin_pe_message(message: Message, state: FSMContext):
+        if not senior_admin_only(message.from_user.id):
+            return
+        text = message.text or message.caption or ""
+        entities = message.entities or message.caption_entities or []
+        pairs = premium_emoji.extract_pairs(text, entities)
+        if not pairs:
+            await message.answer(tr("⚠️ در این پیام ایموجی پرمیوم پیدا نشد. پیامی بفرست که ایموجی پرمیوم داخلش باشد."))
+            return
+        changed, rejected = await asyncio.to_thread(premium_emoji.add_pairs, db, pairs)
+        await asyncio.to_thread(db.log_admin_action, message.from_user.id, "premium_emoji", f"add={changed}")
+        await state.clear()
+        note = f"\n⚠️ {tr('سقف تعداد ایموجی پر شد؛ تعدادی اضافه نشد')}: {rejected}" if rejected else ""
+        await message.answer(
+            f"✅ {tr('ذخیره شد')}: {changed} / {len(pairs)}{note}",
+            reply_markup=await asyncio.to_thread(kb.admin_premium_emoji_kb, db),
+        )
+
+    @router.callback_query(F.data == "adm_pe_pack")
+    async def cb_admin_pe_pack(call: CallbackQuery, state: FSMContext):
+        if not senior_admin_only(call.from_user.id):
+            return await deny_mid(call)
+        await state.set_state(AdminPremiumEmoji.waiting_pack)
+        await safe_edit(
+            call,
+            tr("لینک پک ایموجی را بفرست (مثلاً t.me/addemoji/نام_پک) یا فقط نام پک را.\nهر ایموجی پک به ایموجی معمولیِ متناظرش وصل می‌شود."),
+            reply_markup=kb.admin_back_kb("adm_premium_emoji"),
+        )
+        await call.answer()
+
+    @router.message(AdminPremiumEmoji.waiting_pack)
+    async def process_admin_pe_pack(message: Message, state: FSMContext, bot: Bot):
+        if not senior_admin_only(message.from_user.id):
+            return
+        raw = (message.text or "").strip()
+        match = re.search(r"(?:addemoji/)?([A-Za-z0-9_]{3,64})/?$", raw)
+        if not match:
+            await message.answer(tr("⚠️ لینک یا نام پک معتبر نیست."))
+            return
+        try:
+            sticker_set = await bot.get_sticker_set(match.group(1))
+        except TelegramBadRequest:
+            await message.answer(tr("⚠️ این پک پیدا نشد."))
+            return
+        pairs = [(st.emoji, st.custom_emoji_id) for st in sticker_set.stickers if st.custom_emoji_id and st.emoji]
+        if not pairs:
+            await message.answer(tr("⚠️ این پک ایموجی پرمیوم (custom emoji) نیست."))
+            return
+        changed, rejected = await asyncio.to_thread(premium_emoji.add_pairs, db, pairs, False)
+        await asyncio.to_thread(db.log_admin_action, message.from_user.id, "premium_emoji", f"pack={match.group(1)} add={changed}")
+        await state.clear()
+        note = f"\n⚠️ {tr('سقف تعداد ایموجی پر شد؛ تعدادی اضافه نشد')}: {rejected}" if rejected else ""
+        await message.answer(
+            f"✅ {tr('ذخیره شد')}: {changed} / {len(pairs)}{note}",
+            reply_markup=await asyncio.to_thread(kb.admin_premium_emoji_kb, db),
+        )
+
+    @router.callback_query(F.data == "adm_pe_list")
+    async def cb_admin_pe_list(call: CallbackQuery):
+        if not senior_admin_only(call.from_user.id):
+            return await deny_mid(call)
+        mapping = await asyncio.to_thread(premium_emoji.load_map, db)
+        if not mapping:
+            return await call.answer(tr("⚠️ هنوز ایموجی‌ای وصل نشده است."), show_alert=True)
+        await call.message.answer(f"{tr('📋 ایموجی‌های وصل‌شده')} ({len(mapping)}):\n\n" + " ".join(list(mapping)[:300]))
+        await call.answer()
+
+    @router.callback_query(F.data == "adm_pe_remove")
+    async def cb_admin_pe_remove(call: CallbackQuery, state: FSMContext):
+        if not senior_admin_only(call.from_user.id):
+            return await deny_mid(call)
+        await state.set_state(AdminPremiumEmoji.waiting_remove)
+        await safe_edit(
+            call,
+            tr("ایموجی‌هایی را که می‌خواهی از لیست حذف شوند بفرست (معمولی یا پرمیوم، هر چند تا که خواستی)."),
+            reply_markup=kb.admin_back_kb("adm_premium_emoji"),
+        )
+        await call.answer()
+
+    @router.message(AdminPremiumEmoji.waiting_remove)
+    async def process_admin_pe_remove(message: Message, state: FSMContext):
+        if not senior_admin_only(message.from_user.id):
+            return
+        text = message.text or message.caption or ""
+        entities = message.entities or message.caption_entities or []
+        keys = [key for key, _id in premium_emoji.extract_pairs(text, entities)]
+        mapping = await asyncio.to_thread(premium_emoji.load_map, db)
+        keys += premium_emoji.find_plain_emojis(text, mapping)
+        removed = await asyncio.to_thread(premium_emoji.remove_keys, db, keys)
+        if not removed:
+            await message.answer(tr("⚠️ هیچ‌کدام از این ایموجی‌ها در لیست نبود."))
+            return
+        await asyncio.to_thread(db.log_admin_action, message.from_user.id, "premium_emoji", f"remove={removed}")
+        await state.clear()
+        await message.answer(
+            f"✅ {tr('حذف شد')}: {removed}",
+            reply_markup=await asyncio.to_thread(kb.admin_premium_emoji_kb, db),
+        )
+
+    @router.callback_query(F.data == "adm_pe_clear")
+    async def cb_admin_pe_clear(call: CallbackQuery):
+        if not senior_admin_only(call.from_user.id):
+            return await deny_mid(call)
+        await safe_edit(call, tr("⚠️ همه‌ی ایموجی‌های وصل‌شده پاک شود؟"), reply_markup=kb.admin_premium_emoji_clear_kb())
+        await call.answer()
+
+    @router.callback_query(F.data == "adm_pe_clear_ok")
+    async def cb_admin_pe_clear_ok(call: CallbackQuery, state: FSMContext):
+        if not senior_admin_only(call.from_user.id):
+            return await deny_mid(call)
+        await asyncio.to_thread(premium_emoji.clear_map, db)
+        await asyncio.to_thread(db.log_admin_action, call.from_user.id, "premium_emoji", "clear")
+        await _show_premium_emoji_menu(call, state)
+        await call.answer(tr("✅ پاک شد"))
+
+    @router.callback_query(F.data == "adm_pe_test")
+    async def cb_admin_pe_test(call: CallbackQuery):
+        if not senior_admin_only(call.from_user.id):
+            return await deny_mid(call)
+        mapping = await asyncio.to_thread(premium_emoji.load_map, db)
+        if not mapping:
+            return await call.answer(tr("⚠️ هنوز ایموجی‌ای وصل نشده است."), show_alert=True)
+        keys = list(mapping)[:30]
+        test_markup = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(
+            text=f"{keys[0]} {tr('دکمه‌ی تست')}", callback_data="adm_premium_emoji")]])
+        await call.message.answer(
+            f"{tr('🧪 تست ایموجی پرمیوم')}\n\n" + " ".join(keys) + "\n\n"
+            + tr("اگر ایموجی‌ها معمولی دیده می‌شوند: حساب مالک ربات باید Telegram Premium داشته باشد و ایموجی پرمیوم باید روشن باشد."),
+            reply_markup=test_markup,
+        )
+        await call.answer()
 
     @router.callback_query(F.data.startswith("adm_catcolor:"))
     async def cb_admin_catcolor(call: CallbackQuery):
@@ -16822,9 +17067,6 @@ def create_admin_router(db, is_main_bot: bool = True, bot_manager=None) -> Route
         if not cc:
             await call.answer(tr("این کانفیگ یافت نشد."), show_alert=True)
             return
-        if cc["source"] == "test":
-            await call.answer(tr("این قابلیت برای کانفیگ تست در دسترس نیست."), show_alert=True)
-            return
         await call.message.answer(
             tr(f"🗑 کانفیگ «{cc['display_name'] or cc['username']}» (کاربر {tg_id}) هم از روی پنل VPN و هم از دیتابیس حذف می‌شود. "
                "این عملیات غیرقابل بازگشت است."),
@@ -16838,7 +17080,7 @@ def create_admin_router(db, is_main_bot: bool = True, bot_manager=None) -> Route
             return
         tg_id, cc_id = _parse_cfg_cb(call.data)
         cc = await _get_cfg_of_user(tg_id, cc_id) if tg_id else None
-        if not cc or cc["source"] == "test":
+        if not cc:
             await call.answer(tr("این کانفیگ یافت نشد (شاید قبلاً حذف شده)."), show_alert=True)
             return
         await call.answer(tr("در حال حذف..."))

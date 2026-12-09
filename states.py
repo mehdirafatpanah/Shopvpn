@@ -157,6 +157,12 @@ class AdminEmojiEdit(StatesGroup):
     waiting_category = State()
 
 
+class AdminPremiumEmoji(StatesGroup):
+    waiting_message = State()
+    waiting_pack = State()
+    waiting_remove = State()
+
+
 class AdminCategoryColor(StatesGroup):
     waiting_color = State()
 

@@ -16,6 +16,7 @@ import os
 import time
 
 from aiogram import Bot, Dispatcher
+import premium_emoji
 import widgets
 import plan_compare
 import rich_message
@@ -254,7 +255,7 @@ class TranslatingBot(Bot):
                 if generated:
                     merge_language_catalog(generated)
                     _patch_method_texts(method, generated)
-        return await super().__call__(method, request_timeout=request_timeout)
+        return await premium_emoji.send(self, db, method, request_timeout, super().__call__)
 
 
 class AdminPresenceMiddleware:

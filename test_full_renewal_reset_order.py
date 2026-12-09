@@ -94,3 +94,38 @@ def test_additive_renewal_does_not_reset():
     asyncio.run(_provider(panel).update_user("u1", add_volume_gb=10, add_days=30, reset_usage=False))
     assert "RESET" not in panel.calls
     assert panel.user["data_limit"] == 40 * GB
+
+
+class StickyResetPanel(FakePanel):
+    """ریست اولین بار 200 می‌دهد ولی مصرف را صفر نمی‌کند (باگ گزارش‌شده)؛ از ریست n‌ام به بعد اعمال می‌شود."""
+
+    def __init__(self, *a, effective_from=2, **kw):
+        super().__init__(*a, **kw)
+        self.effective_from, self.resets = effective_from, 0
+
+    def post(self, url, **kw):
+        self.calls.append("RESET")
+        self.resets += 1
+        if self.resets >= self.effective_from:
+            self.user["used_traffic"] = 0
+        return _Resp(200, dict(self.user))
+
+
+def test_silent_reset_failure_is_retried_until_usage_is_zero(monkeypatch):
+    async def _nosleep(*a, **k):
+        return None
+    monkeypatch.setattr(pg.asyncio, "sleep", _nosleep)
+    panel = StickyResetPanel(used_gb=29.8, limit_gb=30, effective_from=2)
+    asyncio.run(_provider(panel).update_user("u1", add_volume_gb=30, add_days=30, reset_usage=True))
+    assert panel.user["used_traffic"] == 0
+    assert panel.user["data_limit"] == 30 * GB
+    assert panel.calls.count("RESET") >= 2
+
+
+def test_reset_never_applied_raises_instead_of_reporting_success(monkeypatch):
+    async def _nosleep(*a, **k):
+        return None
+    monkeypatch.setattr(pg.asyncio, "sleep", _nosleep)
+    panel = StickyResetPanel(used_gb=29.8, limit_gb=30, effective_from=99)
+    with pytest.raises(pg.PanelError):
+        asyncio.run(_provider(panel).update_user("u1", add_volume_gb=30, add_days=30, reset_usage=True))

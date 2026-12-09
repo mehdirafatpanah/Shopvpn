@@ -152,7 +152,7 @@ def create_leak_router(db) -> Router:
             [InlineKeyboardButton(text=tr("🧾 آخرین رویدادها"), callback_data="adm_leak_ev")],
             [InlineKeyboardButton(text=tr("🔄 به‌روزرسانی فوری ایندکس"), callback_data="adm_leak_idx")],
             *login_buttons("leak", os.path.exists(userbot.scanner_session_path())),
-            [InlineKeyboardButton(text=tr("⬅️ بازگشت"), callback_data="adm_cat:access")],
+            [InlineKeyboardButton(text=tr("⬅️ بازگشت"), callback_data="adm_cat:infra")],
         ]
         await _show(call, text, _kb(rows))
 

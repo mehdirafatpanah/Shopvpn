@@ -123,19 +123,53 @@ def _count_summary(items) -> str:
     return f"{len(items)} مورد (🧪 تست: {tests} | 📦 سرویس: {len(items) - tests})"
 
 
+_NOT_FOUND_MARKERS = ("404", "not found", "not_found", "no such user", "پیدا نشد", "یافت نشد", "وجود ندارد")
+
+
+def _looks_not_found(text) -> bool:
+    low = str(text or "").lower()
+    return any(m in low for m in _NOT_FOUND_MARKERS)
+
+
+async def _user_missing_on_panel(provider, username) -> bool:
+    """True فقط وقتی پنل صریحاً می‌گوید این کاربر دیگر وجود ندارد (مثلاً خود پنل سرویس منقضی را
+    پاک کرده یا قبلاً دستی حذف شده). خطای اتصال/احراز هویت «غایب بودن» حساب نمی‌شود."""
+    try:
+        await provider.get_user_usage(username)
+    except Exception as exc:
+        return _looks_not_found(exc)
+    return False
+
+
 async def _primary_action(db, row, action):
-    server = await asyncio.to_thread(db.get_panel_server, row["panel_server_id"])
-    if not server or not server["is_active"]:
-        return False, "پنل پیدا نشد یا غیرفعال است"
+    sid = row["panel_server_id"] if "panel_server_id" in row.keys() else None
+    server = await asyncio.to_thread(db.get_panel_server, sid) if sid else None
+    if not server:
+        # پنل از ShopVPN حذف شده؛ چیزی روی پنل برای قطع/حذف نمانده و فقط رکورد سرویس می‌ماند.
+        # قبلاً این حالت «ناموفق» حساب می‌شد و رکورد منقضی برای همیشه در صف می‌ماند.
+        return True, "پنل حذف شده؛ فقط رکورد سرویس پاک/بسته می‌شود"
+    if not server["is_active"]:
+        return False, "پنل غیرفعال است"
+    provider = None
     try:
         provider = get_provider(server)
         if action == "disable":
             result = await provider.set_enabled(row["username"], False)
         else:
             result = await provider.delete_user(row["username"])
-        return (result is not False), "ok"
+        if result is not False:
+            return True, "ok"
+        reason = "پنل عملیات را تأیید نکرد"
     except Exception as exc:
-        return False, str(exc)
+        reason = str(exc)
+        if provider is None:
+            return False, reason
+    # بند ۱۹: بسیاری از پنل‌ها (Marzban/PasarGuard/3x-ui/W-UI) برای کاربری که از قبل روی پنل نیست
+    # False یا خطای 404 می‌دهند. این یعنی «کار انجام‌شده» و نباید سرویس تست/منقضی برای همیشه
+    # «ناموفق» بماند.
+    if await _user_missing_on_panel(provider, row["username"]):
+        return True, "کاربر از قبل روی پنل وجود ندارد"
+    return False, reason
 
 
 async def _provider_action(db, row, action):
@@ -214,6 +248,38 @@ async def delete_inactive_configs_once(bot: Bot, db):
             f"🗑 حذف‌شده: {deleted}\n❌ ناموفق: {failed}\n🕐 ساعت اجرا: {schedule[0]:02d}:{schedule[1]:02d} تهران",
         )
     return {"deleted": deleted, "failed": failed, "disabled": False, "due": True}
+
+
+def expired_accounts_summary(db, server_id: int) -> dict:
+    """تعداد اکانت‌های منقضی‌ی ساخته‌شده توسط ربات روی یک پنل (برای نمایش قبل از تأیید حذف دستی)."""
+    rows = db.get_expired_custom_configs_for_panel(int(server_id), _utcnow().isoformat())
+    tests = sum(1 for r in rows if (r["source"] or "") == "test")
+    return {"total": len(rows), "tests": tests, "services": len(rows) - tests}
+
+
+async def purge_expired_for_panel(db, server_id: int, admin_label: str = "") -> dict:
+    """حذف دستی اکانت‌های منقضی‌شده‌ی یک پنل؛ فقط اکانت‌هایی که ربات ساخته و ثبت کرده است.
+
+    از همان مسیر پاکسازی خودکار استفاده می‌کند (حذف از پنل + پنل‌های لینک‌شده + بستن رکورد)،
+    پس مهلت نگهداری (expired_delete_days) و حالت آزمایشی (dry-run) روی این عملیات دستی اثر ندارند."""
+    now_iso = _utcnow().isoformat()
+    rows = await asyncio.to_thread(db.get_expired_custom_configs_for_panel, int(server_id), now_iso)
+    result = {"total": len(rows), "deleted": 0, "failed": 0, "errors": []}
+    for row in rows:
+        ok, reason = await _provider_action(db, row, "delete")
+        if not ok:
+            result["failed"] += 1
+            if len(result["errors"]) < 5:
+                result["errors"].append(f"#{row['id']} {row['username']}: {reason}")
+            logger.warning("حذف دستی منقضی‌ها: سرویس #%s ناموفق: %s", row["id"], reason)
+            continue
+        if await asyncio.to_thread(db.mark_cleanup_deleted, row["id"], now_iso):
+            result["deleted"] += 1
+            await asyncio.to_thread(
+                db.add_custom_config_history, row["id"], "manual_expired_purge",
+                f"حذف دستی اکانت‌های منقضی پنل{(' توسط ' + admin_label) if admin_label else ''}",
+            )
+    return result
 
 
 async def cleanup_once(bot: Bot, db, run_cleanup: bool = True):

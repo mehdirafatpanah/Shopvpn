@@ -27,6 +27,7 @@ _STATE_TTL = 1800
 OPTION_LABELS = {
     "n": ("notify_users", "📩 ارسال پیام و لینک جدید به کاربران"),
     "s": ("retarget_sales", "🛒 فروش جدید هم روی پنل مقصد باشد"),
+    "x": ("delete_old", "🗑 حذف کاربران قدیمی از پنل مبدأ پس از تأیید موفقیت انتقال"),
     "d": ("disable_old", "⛔ غیرفعال‌کردن کاربران قدیمی روی پنل مبدأ"),
     "e": ("allow_estimate", "🧮 اگر پنل مبدأ در دسترس نبود، حجم را از دیتابیس تخمین بزن"),
 }
@@ -198,7 +199,7 @@ def register(router: Router, db, senior_admin_only, deny_mid, replace_admin_view
             f"«{_e(plan['source']['name'])}» ← «{_e(plan['dest']['name'])}»\n"
             f"{plan['need']:,} سرویس برای {plan['users']:,} کاربر منتقل می‌شود.\n"
             f"پیام به کاربران: {'✅ ارسال می‌شود' if opts.notify_users else '❌ ارسال نمی‌شود'}\n"
-            f"کاربران قدیمی پنل مبدأ: {'⛔ غیرفعال می‌شوند' if opts.disable_old else 'دست‌نخورده می‌مانند'}\n\n"
+            f"کاربران قدیمی پنل مبدأ: {'🗑 پس از تأیید انتقال حذف می‌شوند' if opts.delete_old else ('⛔ غیرفعال می‌شوند' if opts.disable_old else 'دست‌نخورده می‌مانند')}\n\n"
             "مطمئنی؟"
         )
         await replace_admin_view(call, text, reply_markup=_kb([
@@ -267,6 +268,10 @@ def report_text(report: dict) -> str:
     ]
     if report.get("estimated"):
         lines.append(f"🧮 حجم تخمینی (پنل مبدأ در دسترس نبود): {report['estimated']:,} سرویس")
+    if report.get("old_deleted"):
+        lines.append(f"🗑 حذف‌شده از پنل مبدأ: {report['old_deleted']:,}")
+    if report.get("old_delete_failed"):
+        lines.append(f"⚠️ حذف از پنل مبدأ انجام نشد (اشتراک مبدأ حفظ شد): {report['old_delete_failed']:,}")
     rt = report.get("retarget") or {}
     if rt:
         lines.append(

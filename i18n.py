@@ -1237,6 +1237,10 @@ _PHRASE_TRANSLATIONS.update({
     # ADMIN_PANEL_ITEMS
     "📂 مدیریت دسته‌بندی‌ها": "📂 Manage categories",
     "💼 تلگرام بیزنس": "💼 Telegram Business",
+    "⚠️ حالت Business این ربات در BotFather خاموش است؛ به همین خاطر تلگرام هنگام اتصال می‌گوید «This bot doesn't support Secretary Mode yet».": "⚠️ Business Mode is turned off for this bot in BotFather, which is why Telegram says \"This bot doesn't support Secretary Mode yet\" when connecting.",
+    "راه‌حل: در @BotFather دستور /mybots را بزنید → این ربات را انتخاب کنید → Bot Settings → Business Mode → Turn on. سپس دوباره در Settings → Telegram Business → Chatbots یوزرنیم ربات را وارد کنید.": "Fix: in @BotFather send /mybots → select this bot → Bot Settings → Business Mode → Turn on. Then enter the bot username again in Settings → Telegram Business → Chatbots.",
+    "✅ حالت Business این ربات در BotFather روشن است.": "✅ Business Mode is turned on for this bot in BotFather.",
+    "🛠 باز کردن BotFather": "🛠 Open BotFather",
     "🤖 یوزربات (پاسخ‌گوی پیوی مدیر)": "🤖 Userbot (owner PV auto-reply)",
     "📦 مدیریت محصولات": "📦 Manage products",
     "📊 حجم و پنل من": "📊 My volume & panel",

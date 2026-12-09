@@ -172,6 +172,7 @@ class PanelMigrationTests(unittest.TestCase):
             pid = conn.execute("SELECT id FROM products ORDER BY id DESC LIMIT 1").fetchone()["id"]
         listed = db.pm_dest_products()
         self.assertTrue(any(x["kind"] == "product" and x["id"] == pid for x in listed))
+        self.assertEqual([x["category"] for x in listed if x["kind"] == "product" and x["id"] == pid], ["c"])
         product = db.pm_resolve_product("product", pid)
         product["kind"] = "product"
         report = run(pm.migrate_single(db, cc, product["panel_id"], pm.Options(notify_users=False), admin_id=1,
@@ -212,6 +213,80 @@ class PanelMigrationTests(unittest.TestCase):
         run(pm.run_migration(db, ids[0], ids[1], pm.Options(disable_old=True, notify_users=False), admin_id=1))
         self.assertEqual(fakes[ids[0]].disabled, ["carol"])
         self.assertEqual(fakes[ids[0]].deleted, [])
+
+    def test_delete_old_removes_source_user_after_verified_success(self):
+        db, ids, fakes = make_world()
+        cc = add_service(db, fakes, ids[0], 41, "kim", 10, 4, 9.5)
+        report = run(pm.migrate_single(db, cc, ids[1], pm.Options(notify_users=False, delete_old=True), admin_id=1))
+        self.assertTrue(report["ok"])
+        self.assertEqual((report["old_deleted"], report["old_delete_failed"]), (1, 0))
+        self.assertEqual(fakes[ids[0]].deleted, ["kim"])
+        self.assertNotIn("kim", fakes[ids[0]].users)
+        self.assertIn("kim", fakes[ids[1]].users)
+        self.assertEqual(db.get_custom_config_by_id(cc)["panel_server_id"], ids[1])
+
+    def test_delete_old_off_keeps_source_user(self):
+        db, ids, fakes = make_world()
+        cc = add_service(db, fakes, ids[0], 42, "lee", 10, 4, 9.5)
+        run(pm.migrate_single(db, cc, ids[1], pm.Options(notify_users=False), admin_id=1))
+        self.assertEqual(fakes[ids[0]].deleted, [])
+        self.assertIn("lee", fakes[ids[0]].users)
+
+    def test_delete_old_kept_when_transfer_fails(self):
+        db, ids, fakes = make_world()
+        cc = add_service(db, fakes, ids[0], 43, "max", 10, 4, 9.5)
+        fakes[ids[1]].fail_create = True
+        report = run(pm.migrate_single(db, cc, ids[1], pm.Options(notify_users=False, delete_old=True), admin_id=1))
+        self.assertFalse(report["ok"])
+        self.assertEqual(fakes[ids[0]].deleted, [])
+        self.assertIn("max", fakes[ids[0]].users)
+        self.assertEqual(db.get_custom_config_by_id(cc)["panel_server_id"], ids[0])
+
+    def test_delete_old_kept_when_db_switch_fails(self):
+        db, ids, fakes = make_world()
+        cc = add_service(db, fakes, ids[0], 44, "nia", 10, 4, 9.5)
+
+        def boom(*a, **k):
+            raise RuntimeError("db locked")
+        db.pm_switch_primary = boom
+        report = run(pm.migrate_single(db, cc, ids[1], pm.Options(notify_users=False, delete_old=True), admin_id=1))
+        self.assertFalse(report["ok"])
+        self.assertIn("nia", fakes[ids[0]].users)
+        self.assertNotIn("nia", fakes[ids[1]].users)
+
+    def test_delete_old_kept_when_new_user_not_verifiable_on_dest(self):
+        db, ids, fakes = make_world()
+        cc = add_service(db, fakes, ids[0], 45, "omid", 10, 4, 9.5)
+        orig = fakes[ids[1]].get_user_usage
+
+        async def unreadable(username):
+            raise PanelError("not found")
+        fakes[ids[1]].get_user_usage = unreadable
+        report = run(pm.migrate_single(db, cc, ids[1], pm.Options(notify_users=False, delete_old=True), admin_id=1))
+        fakes[ids[1]].get_user_usage = orig
+        self.assertTrue(report["ok"])
+        self.assertEqual((report["old_deleted"], report["old_delete_failed"]), (0, 1))
+        self.assertIn("omid", fakes[ids[0]].users)
+
+    def test_delete_old_failure_on_source_does_not_fail_transfer(self):
+        db, ids, fakes = make_world()
+        cc = add_service(db, fakes, ids[0], 46, "pari", 10, 4, 9.5)
+
+        async def refuse(username):
+            raise PanelError("source down")
+        fakes[ids[0]].delete_user = refuse
+        report = run(pm.migrate_single(db, cc, ids[1], pm.Options(notify_users=False, delete_old=True), admin_id=1))
+        self.assertTrue(report["ok"])
+        self.assertEqual(report["old_delete_failed"], 1)
+        self.assertEqual(db.get_custom_config_by_id(cc)["panel_server_id"], ids[1])
+
+    def test_bulk_delete_old_counts(self):
+        db, ids, fakes = make_world()
+        add_service(db, fakes, ids[0], 47, "qa", 5, 1, 20)
+        add_service(db, fakes, ids[0], 48, "rez", 5, 1, 20)
+        report = run(pm.run_migration(db, ids[0], ids[1], pm.Options(notify_users=False, delete_old=True), admin_id=1))
+        self.assertEqual(report["old_deleted"], 2)
+        self.assertEqual(sorted(fakes[ids[0]].deleted), ["qa", "rez"])
 
     def test_expired_and_exhausted_are_skipped_and_stay_on_old_panel(self):
         db, ids, fakes = make_world()

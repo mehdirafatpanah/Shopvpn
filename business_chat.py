@@ -420,7 +420,21 @@ def create_business_router(db, language_mw=None) -> Router:
     def _onoff(value: bool) -> str:
         return "🟢" if value else "🔴"
 
+    async def _business_mode_status(call: CallbackQuery):
+        """True/False from getMe().can_connect_to_business, None when it can't be determined."""
+        try:
+            me = await call.bot.get_me()
+        except Exception:
+            logger.warning("get_me failed while checking business mode", exc_info=True)
+            return None, ""
+        value = getattr(me, "can_connect_to_business", None)
+        username = getattr(me, "username", "") or ""
+        if value is None:
+            return None, username
+        return bool(value), username
+
     async def _show_main(call: CallbackQuery):
+        biz_mode, bot_username = await _business_mode_status(call)
         conns = await asyncio.to_thread(db.list_business_connections)
         humans = await asyncio.to_thread(db.count_business_human_chats)
         active = sum(1 for c in conns if c["is_enabled"])
@@ -437,6 +451,13 @@ def create_business_router(db, language_mw=None) -> Router:
             + "\n"
             + tr("برای تست، با حساب غیرادمین به حساب فروشنده پیام بدهید؛ پیام ادمین‌ها و خود فروشنده نادیده گرفته می‌شود.")
         )
+        if biz_mode is False:
+            text += (
+                "\n\n" + tr("⚠️ حالت Business این ربات در BotFather خاموش است؛ به همین خاطر تلگرام هنگام اتصال می‌گوید «This bot doesn't support Secretary Mode yet».")
+                + "\n" + tr("راه‌حل: در @BotFather دستور /mybots را بزنید → این ربات را انتخاب کنید → Bot Settings → Business Mode → Turn on. سپس دوباره در Settings → Telegram Business → Chatbots یوزرنیم ربات را وارد کنید.")
+            )
+        elif biz_mode is True:
+            text += "\n\n" + tr("✅ حالت Business این ربات در BotFather روشن است.")
         rows = [
             [InlineKeyboardButton(text=f"{_onoff(enabled)} {tr('قابلیت بیزنس')}", callback_data="adm_biz_master")],
             [InlineKeyboardButton(text=f"{_onoff(mark_read)} {tr('علامت‌گذاری خوانده‌شده')}", callback_data="adm_biz_markread")],
@@ -445,6 +466,8 @@ def create_business_router(db, language_mw=None) -> Router:
             [InlineKeyboardButton(text=tr("🔗 اتصال‌ها"), callback_data="adm_biz_conns")],
             [InlineKeyboardButton(text=f"{tr('🤝 چت‌های تحویل‌شده به انسان')} ({humans})", callback_data="adm_biz_humans")],
         ]
+        if biz_mode is False:
+            rows.insert(0, [InlineKeyboardButton(text=tr("🛠 باز کردن BotFather"), url="https://t.me/BotFather")])
         rows.append([InlineKeyboardButton(text=tr("⬅️ بازگشت"), callback_data="adm_cat:access")])
         await _show(call, text, _admin_kb_rows(rows))
 

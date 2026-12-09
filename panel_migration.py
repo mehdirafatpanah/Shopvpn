@@ -7,7 +7,10 @@
   ۳. رکورد سرویس (پنل، نام کاربری، لینک ساب) به مقصد سوییچ می‌شود. اگر این مرحله شکست بخورد،
      کاربرِ تازه‌ساخته از پنل مقصد پاک می‌شود تا چیزی نیمه‌کاره نماند.
   ۴. کاربر قدیمی روی پنل مبدأ دست‌نخورده می‌ماند (ادمین خودش هر وقت خواست پنل را حذف می‌کند)؛
-     فقط اگر ادمین گزینه‌ی «غیرفعال‌کردن کاربران قدیمی» را زده باشد، آن‌ها غیرفعال می‌شوند.
+     اگر ادمین «حذف از پنل مبدأ پس از انتقال» را زده باشد، فقط بعد از تأیید اینکه کاربر روی مقصد
+     واقعاً وجود دارد و رکورد دیتابیس سوییچ شده، کاربر قدیمی از پنل مبدأ حذف می‌شود (در شکست انتقال
+     یا شکست تأیید، اشتراک مبدأ حفظ می‌شود)؛ در غیر این صورت اگر «غیرفعال‌کردن کاربران قدیمی» زده
+     شده باشد، آن‌ها غیرفعال می‌شوند.
   ۵. به کاربر پیام «سرویس منتقل شد + لینک ساب جدید» ارسال می‌شود.
 
 سرویس‌های عضو استخر سهمیه (چندپنلی / VPN+SSH): روی پنل مقصد نامحدود ساخته می‌شوند چون سقف حجم را خودِ
@@ -55,10 +58,12 @@ class Options:
     retarget_sales: bool = True    # محصولات/فروش جدید هم روی پنل مقصد ساخته شوند
     disable_old: bool = False      # کاربر قدیمی روی پنل مبدأ غیرفعال شود (حذف نمی‌شود)
     allow_estimate: bool = True    # اگر پنل مبدأ در دسترس نبود از اطلاعات دیتابیس تخمین بزن
+    delete_old: bool = False       # بعد از تأیید موفقیت انتقال، کاربر قدیمی از پنل مبدأ حذف شود
 
     def as_dict(self) -> dict:
         return {"notify_users": self.notify_users, "retarget_sales": self.retarget_sales,
-                "disable_old": self.disable_old, "allow_estimate": self.allow_estimate}
+                "disable_old": self.disable_old, "allow_estimate": self.allow_estimate,
+                "delete_old": self.delete_old}
 
 
 # ---------------------------------------------------------------------------
@@ -292,7 +297,23 @@ async def _finish_unit(ctx: _Ctx, *, kind: str, ref_id: int, row: dict, cc_id: i
             logger.exception("panel-migration: rollback delete failed for %s", new_user)
         return _res("failed", error=f"ثبت در دیتابیس ناموفق (بازگردانده شد): {exc}")
 
-    if ctx.opts.disable_old:
+    old_deleted, old_delete_failed = False, False
+    if ctx.opts.delete_old:
+        # حذف فقط بعد از تأیید: کاربر جدید باید روی پنل مقصد واقعاً قابل‌خواندن باشد.
+        # اگر تأیید یا حذف شکست بخورد، اشتراک مبدأ حفظ می‌شود (انتقال همچنان موفق است).
+        try:
+            await _call(ctx.dst_provider.get_user_usage(new_user))
+        except Exception:
+            old_delete_failed = True
+            logger.warning("panel-migration: %s not verifiable on dest, old user kept on source", new_user)
+        else:
+            try:
+                await _call(ctx.src_provider.delete_user(old_username))
+                old_deleted = True
+            except Exception:
+                old_delete_failed = True
+                logger.warning("panel-migration: old user %s could not be deleted from source", old_username)
+    if ctx.opts.disable_old and not old_deleted:
         try:
             await _call(ctx.src_provider.set_enabled(old_username, False))
         except Exception:
@@ -300,7 +321,8 @@ async def _finish_unit(ctx: _Ctx, *, kind: str, ref_id: int, row: dict, cc_id: i
 
     return _res("done", new_username=new_user, new_url=new_url, estimated=estimated,
                 remaining_bytes=int(remaining_bytes) if vol_gb > 0 else 0,
-                cc_id=cc_id, user_id=row.get("user_id"), old_visible=old_visible)
+                cc_id=cc_id, user_id=row.get("user_id"), old_visible=old_visible,
+                old_deleted=old_deleted, old_delete_failed=old_delete_failed)
 
 
 async def _migrate_primary(ctx: _Ctx, cc: dict) -> dict:
@@ -439,6 +461,7 @@ async def run_migration(db, source_id: int, dest_id: int, opts: Options, *, bot=
         counts = {"migrated": 0, "failed": 0, "skipped": 0}
         notes: dict = {}
         estimated_n = 0
+        deleted_n = delete_failed_n = 0
         aborted = False
         done = 0
         for start in range(0, len(units), BATCH_SIZE):
@@ -451,6 +474,8 @@ async def run_migration(db, source_id: int, dest_id: int, opts: Options, *, bot=
                 if result["status"] == "done":
                     counts["migrated"] += 1
                     estimated_n += 1 if result.get("estimated") else 0
+                    deleted_n += 1 if result.get("old_deleted") else 0
+                    delete_failed_n += 1 if result.get("old_delete_failed") else 0
                     notes.setdefault(result["cc_id"], (result.get("user_id"), result.get("old_visible", "")))
                 elif result["status"] == "skipped":
                     counts["skipped"] += 1
@@ -478,7 +503,8 @@ async def run_migration(db, source_id: int, dest_id: int, opts: Options, *, bot=
         await asyncio.to_thread(db.pm_update_run, run_id, status=status, notified=notified, **counts)
         failures = await asyncio.to_thread(db.pm_run_failures, run_id, 15)
         return {"ok": not aborted, "aborted": aborted, "run_id": run_id, "total": len(units), **counts,
-                "estimated": estimated_n, "notified": notified, "retarget": retarget, "failures": failures,
+                "estimated": estimated_n, "old_deleted": deleted_n, "old_delete_failed": delete_failed_n,
+                "notified": notified, "retarget": retarget, "failures": failures,
                 "source_name": src["name"], "dest_name": dst["name"],
                 "error": ("چند خطای پشت‌سرهم و هیچ موفقیتی؛ اجرا متوقف شد. تنظیمات پنل مقصد "
                           "(کاربر نمونه/گروه/اینباند) را چک کن.") if aborted else ""}
@@ -546,6 +572,8 @@ async def migrate_single(db, cc_id: int, dest_id: int, opts: Options, *, bot=Non
             error = next((r.get("error") for r in failed + skipped if r.get("error")), "انتقال انجام نشد.")
         return {"ok": bool(migrated), "run_id": run_id, "migrated": len(migrated), "failed": len(failed),
                 "skipped": len(skipped), "notified": notified, "source_name": src["name"],
+                "old_deleted": sum(1 for r in migrated if r.get("old_deleted")),
+                "old_delete_failed": sum(1 for r in migrated if r.get("old_delete_failed")),
                 "dest_name": dst["name"], "product_name": (product or {}).get("name"), "estimated": any(r.get("estimated") for r in migrated), "error": error}
     except Exception as exc:
         logger.exception("panel-migration: single service crashed")

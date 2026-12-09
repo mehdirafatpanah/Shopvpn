@@ -33,6 +33,9 @@ PAYG_NAME_MAX = 40
 PAYG_EMOJI_KEY = "payg_emoji"
 PAYG_EMOJI_DEFAULT = "💳"
 PAYG_EMOJI_MAX = 8
+PAYG_COLOR_KEY = "btn_payg_style"
+PAYG_COLOR_DEFAULT = "success"
+PAYG_COLORS = ("primary", "success", "danger")
 _LEGACY_BTN = "💳 پرداخت به‌ازای مصرف"
 _BTN_TITLE = "پرداخت به‌ازای مصرف"
 _name_state = {"db": None, "value": "", "at": 0.0}
@@ -63,6 +66,18 @@ def get_payg_emoji(db=None) -> str:
     except Exception:
         value = ""
     return value or PAYG_EMOJI_DEFAULT
+
+
+def get_payg_color(db=None) -> str:
+    """رنگ دکمه‌ی پرداخت به‌ازای مصرف: primary/success/danger یا رشته‌ی خالی (بدون رنگ)."""
+    db = db or _name_state["db"]
+    if db is None:
+        return PAYG_COLOR_DEFAULT
+    try:
+        value = str(db.get_setting(PAYG_COLOR_KEY, PAYG_COLOR_DEFAULT) or "").strip().lower()
+    except Exception:
+        value = PAYG_COLOR_DEFAULT
+    return value if value in PAYG_COLORS else ""
 
 
 def button_texts(db) -> list:
@@ -2487,4 +2502,5 @@ def miniapp_overview(db, uid: int) -> dict:
         "can_provision": enabled and not blocker, "blocker": blocker,
         "services": services, "history": history,
         "emoji": menu_button_parts(db)[0], "title": menu_button_parts(db)[1],
+        "button_color": get_payg_color(db),
     }

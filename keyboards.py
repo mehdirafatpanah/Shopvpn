@@ -408,10 +408,9 @@ def categories_kb(db, categories, is_main_bot: bool = True, show_payg: bool = Fa
         payg_custom_name = (db.get_setting("payg_name", "") or "").strip()
         if payg_custom_name and payg_text == payg_default:
             payg_text = f"{payg_emoji} {payg_custom_name}"
-        payg_style = db.get_setting("btn_payg_style", "success")
         rows.append([InlineKeyboardButton(
             text=payg_text, callback_data="payg:open",
-            style=payg_style if payg_style in ("primary", "success", "danger") else None,
+            style=_payg.get_payg_color(db) or None,
         )])
     for cat in categories:
         label = emoji_prefs.with_emoji(emoji_prefs.category_emoji(db, cat), cat["name"])
@@ -1696,14 +1695,30 @@ def ai_chat_kb() -> InlineKeyboardMarkup:
     )
 
 
+def _dept_emoji(d) -> str:
+    try:
+        return (d["emoji"] or "").strip() or "🧩"
+    except (KeyError, IndexError):
+        return "🧩"
+
+
+def _dept_style(d):
+    try:
+        value = (d["button_color"] or "").strip()
+    except (KeyError, IndexError):
+        return None
+    return value if value in ("primary", "success", "danger") else None
+
+
 def ticket_departments_kb(departments) -> InlineKeyboardMarkup:
-    rows = [[InlineKeyboardButton(text=f"🧩 {d['name']}", callback_data=f"ticket_dept:{d['id']}")] for d in departments]
+    rows = [[InlineKeyboardButton(text=f"{_dept_emoji(d)} {d['name']}", callback_data=f"ticket_dept:{d['id']}",
+                                  style=_dept_style(d))] for d in departments]
     rows.append([InlineKeyboardButton(text=tr("❌ لغو"), callback_data="ticket_cancel")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
 def admin_ticket_departments_kb(departments) -> InlineKeyboardMarkup:
-    rows = [[InlineKeyboardButton(text=f"🧩 {d['name']}", callback_data=f"adm_ticket_dept:{d['id']}")] for d in departments]
+    rows = [[InlineKeyboardButton(text=f"{_dept_emoji(d)} {d['name']}", callback_data=f"adm_ticket_dept:{d['id']}")] for d in departments]
     rows.append([InlineKeyboardButton(text=tr("⬅️ بازگشت"), callback_data="adm_cat:access")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
@@ -2041,6 +2056,7 @@ ADMIN_HUBS = [
     ("appearance", "🎨 ظاهر و زبان ربات", [
         ("منو و دکمه‌ها", ["adm_main_menu_settings", "adm_edit_buttons", "adm_account_settings", "adm_xs_bot_profile", "adm_xs_slash_menu"]),
         ("رنگ‌ها", ["adm_panel_colors_menu", "adm_buyflow_colors_menu"]),
+        ("ایموجی", ["adm_premium_emoji"]),
         ("زبان", ["adm_lang_settings", "adm_translation_settings"]),
     ]),
     ("management", "⚙️ ادمین، آمار و سیستم", [
@@ -2083,6 +2099,7 @@ _EXTRA_PANEL_ITEM_LABELS = {
     "adm_panel_colors_menu": "🎨 رنگ‌آمیزی دکمه‌های پنل مدیریت",
     "adm_buyflow_colors_menu": "🎨 رنگ‌آمیزی دکمه‌های مسیر خرید",
     "adm_ai_admin_chat": "🧠 گفتگو با دستیار هوشمند مدیر",
+    "adm_premium_emoji": "💎 ایموجی پرمیوم",
 }
 
 
@@ -2995,6 +3012,36 @@ def admin_emoji_menu_kb(db) -> InlineKeyboardMarkup:
         rows.append([InlineKeyboardButton(text=f"{tr(label)}: {tr(shown)}", callback_data=f"adm_emoji_edit:{key}")])
     rows.append([InlineKeyboardButton(text=tr("⬅️ بازگشت"), callback_data="adm_buyflow_colors_menu")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def admin_premium_emoji_kb(db) -> InlineKeyboardMarkup:
+    import premium_emoji
+    enabled = db.get_setting(premium_emoji.KEY_ENABLED, "0") == "1"
+    buttons = db.get_setting(premium_emoji.KEY_BUTTONS, "1") == "1"
+    count = len(premium_emoji.load_map(db))
+    rows = [
+        [InlineKeyboardButton(
+            text=tr("🟢 فعال (برای خاموش‌کردن بزن)") if enabled else tr("🔴 خاموش (برای روشن‌کردن بزن)"),
+            callback_data="adm_pe_toggle", style="success" if enabled else "danger")],
+        [InlineKeyboardButton(
+            text=f"{tr('🔘 آیکون روی دکمه‌های شیشه‌ای')}: {tr('روشن') if buttons else tr('خاموش')}",
+            callback_data="adm_pe_btn_toggle")],
+        [InlineKeyboardButton(text=tr("➕ افزودن با ارسال پیام"), callback_data="adm_pe_add")],
+        [InlineKeyboardButton(text=tr("📦 افزودن از پک ایموجی"), callback_data="adm_pe_pack")],
+        [InlineKeyboardButton(text=f"{tr('📋 لیست ایموجی‌ها')} ({count})", callback_data="adm_pe_list")],
+        [InlineKeyboardButton(text=tr("➖ حذف با ارسال ایموجی"), callback_data="adm_pe_remove"),
+         InlineKeyboardButton(text=tr("🗑 پاک‌کردن همه"), callback_data="adm_pe_clear")],
+        [InlineKeyboardButton(text=tr("🧪 ارسال پیام تست"), callback_data="adm_pe_test")],
+        [InlineKeyboardButton(text=tr("⬅️ بازگشت"), callback_data="adm_cat:appearance")],
+    ]
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def admin_premium_emoji_clear_kb() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text=tr("✅ بله، همه پاک شود"), callback_data="adm_pe_clear_ok", style="danger")],
+        [InlineKeyboardButton(text=tr("⬅️ انصراف"), callback_data="adm_premium_emoji")],
+    ])
 
 
 def admin_stats_period_kb(active_days: int = 7) -> InlineKeyboardMarkup:
@@ -5281,10 +5328,18 @@ def panel_server_view_kb(server) -> InlineKeyboardMarkup:
         [InlineKeyboardButton(text=tr("🏷 نام‌گذاری اکانت‌ها: ") + tr(account_naming.mode_label(account_naming.server_mode(server))), callback_data=f"adm_pnaming:{server['id']}")],
         [InlineKeyboardButton(text=toggle_text, callback_data=f"adm_panel_server_toggle:{server['id']}")],
         [InlineKeyboardButton(text=tr("🚚 مهاجرت کاربران به پنل دیگر"), callback_data=f"adm_pmig:{server['id']}")],
+        [InlineKeyboardButton(text=tr("🧹 حذف اکانت‌های منقضی"), callback_data=f"adm_panel_expired:{server['id']}")],
         [InlineKeyboardButton(text=tr("🗑 حذف سرور"), callback_data=f"adm_panel_server_delete:{server['id']}")],
         [InlineKeyboardButton(text=tr("⬅️ بازگشت"), callback_data="adm_panel_servers")],
     ]
     return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def panel_expired_purge_confirm_kb(server_id: int) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text=tr("🗑 بله، حذف شوند"), callback_data=f"adm_panel_expired_ok:{server_id}")],
+        [InlineKeyboardButton(text=tr("⬅️ انصراف"), callback_data=f"adm_panel_server_view:{server_id}")],
+    ])
 
 
 def panel_naming_kb(server) -> InlineKeyboardMarkup:

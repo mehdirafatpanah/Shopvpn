@@ -10,6 +10,7 @@ abangateway_payment.finalize_paid_order صدا زده می‌شود).
 استفاده می‌کند (is_renewal=1)، جزئیات لازم در ستون‌های renewal_* ذخیره شده.
 """
 
+import asyncio
 import logging
 from datetime import datetime, timedelta, timezone
 
@@ -135,6 +136,44 @@ class RenewalError(Exception):
     pass
 
 
+_MIN_TRACKED_USAGE = 1024 * 1024  # مصرف‌های زیر ۱MB برای تشخیص «ریست نشده» قابل اتکا نیستند
+
+
+async def _ensure_usage_reset(provider, username, before, update_kwargs, attempts: int = 3):
+    """بعد از تمدید کامل با ریست (برای همه‌ی پنل‌ها): مصرف باید واقعاً از قبل از تمدید کمتر شده باشد.
+    بعضی پنل‌ها ریست را بی‌صدا نادیده می‌گیرند یا خطایش را می‌خورند؛ در این حالت سقف جدید اعمال می‌شود
+    ولی مصرف می‌ماند و حجم باقیمانده تغییری نمی‌کند. اینجا مصرف از پنل خوانده می‌شود و در صورت لزوم
+    همان تمدید (مطلق و idempotent، بدون افزودن زمان) تکرار می‌شود؛ اگر باز هم اعمال نشد RenewalError می‌دهد.
+    اگر وضعیت قبلی/مصرف قابل خواندن نباشد، بررسی رد می‌شود (رفتار قبلی)."""
+    total, remaining = before.get("total_bytes"), before.get("remaining_bytes")
+    if not total or remaining is None:
+        return
+    used_before = total if remaining == 0 else total - remaining
+    if used_before < _MIN_TRACKED_USAGE:
+        return
+    retry_kwargs = dict(update_kwargs, add_days=0)
+    for attempt in range(attempts):
+        try:
+            usage = await provider.get_user_usage(username)
+        except Exception:
+            logger.warning("renewal reset check: reading usage failed (%s)", username, exc_info=True)
+            return
+        used = usage.get("used_bytes")
+        if used is None:
+            return
+        if int(used) < used_before:
+            return
+        if attempt == attempts - 1:
+            break
+        logger.warning("renewal reset check: usage not reset for %s (before=%s now=%s), retry %s",
+                       username, used_before, used, attempt + 1)
+        await asyncio.sleep(1.5)
+        await provider.update_user(username, **retry_kwargs)
+    raise RenewalError(
+        "ریست مصرف روی پنل اعمال نشد (مصرف سرویس بعد از تمدید کامل هنوز صفر نشده)؛ تمدید موفق در نظر گرفته نشد."
+    )
+
+
 def _carry_flags(order):
     """(carry_volume, carry_time) از snapshot سفارش؛ NULL یعنی رفتار قدیمی (انتقال)."""
     keys = order.keys() if hasattr(order, "keys") else ()
@@ -256,11 +295,14 @@ async def execute_renewal(db, order) -> str:
                 )
                 set_volume_gb = new_pool_limit_gb
             else:
-                await provider.update_user(
-                    cc["username"], add_volume_gb=add_volume, add_days=panel_add_days, reset_usage=reset_usage,
+                update_kwargs = dict(
+                    add_volume_gb=add_volume, add_days=panel_add_days, reset_usage=reset_usage,
                     preserve_remaining=preserve_remaining, unlimited_volume=unlimited_volume,
                     **provider_kwargs(provider, renewal_users),
                 )
+                await provider.update_user(cc["username"], **update_kwargs)
+                if reset_usage and not preserve_remaining and not unlimited_volume and add_volume:
+                    await _ensure_usage_reset(provider, cc["username"], before, update_kwargs)
             if pool:
                 pass
             elif unlimited_volume:
