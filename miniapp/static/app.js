@@ -719,7 +719,8 @@ async function renderTicketsList(body) {
     </div>
     <button class="btn" id="new-ticket-btn">🎫 ثبت تیکت جدید</button>
     <div class="card" id="new-ticket-form" style="display:none;margin-top:12px">
-      <select class="input" id="new-ticket-dept" style="display:none;margin-bottom:8px;direction:rtl;font-family:var(--font-body)"></select>
+      <select class="input" id="new-ticket-dept" style="display:none"></select>
+      <div id="new-ticket-dept-btns" style="display:none;flex-wrap:wrap;gap:8px;margin-bottom:8px"></div>
       <select class="input" id="new-ticket-service" style="display:none;margin-bottom:8px;direction:rtl;font-family:var(--font-body)"></select>
       <select class="input" id="new-ticket-priority" style="margin-bottom:8px;direction:rtl;font-family:var(--font-body)" aria-label="اولویت تیکت">
         ${["high", "medium", "low"].map((k) => `<option value="${k}" ${k === "medium" ? "selected" : ""}>🚦 اولویت: ${SUPPORT_PRIORITY_LABEL[k]}</option>`).join("")}
@@ -742,8 +743,24 @@ async function renderTicketsList(body) {
       const [deps, services] = await Promise.all([api("/api/tickets/departments"), api("/api/support/services")]);
       const deptSel = document.getElementById("new-ticket-dept");
       if (deptSel && deps.length) {
-        deptSel.innerHTML = deps.map((d) => `<option value="${d.id}">🧩 ${escHtml(d.name)}</option>`).join("");
-        deptSel.style.display = "";
+        deptSel.innerHTML = deps.map((d) => `<option value="${d.id}">${escHtml(d.emoji || "🧩")} ${escHtml(d.name)}</option>`).join("");
+        const deptBtns = document.getElementById("new-ticket-dept-btns");
+        const deptHex = { primary: "#2563eb", success: "#16a34a", danger: "#dc2626" };
+        const paintDept = () => deptBtns.querySelectorAll("button[data-dept]").forEach((b) => {
+          const on = b.dataset.dept === deptSel.value;
+          b.style.opacity = on ? "1" : "0.6";
+          b.style.boxShadow = on ? "0 0 0 2px var(--cyan, #22d3ee)" : "none";
+        });
+        deptBtns.innerHTML = deps.map((d) => {
+          const hex = deptHex[d.button_color];
+          return `<button type="button" class="btn" data-dept="${d.id}" style="width:auto;flex:1 1 40%;${hex ? `background:${hex};color:#fff;border-color:${hex};` : ""}">${escHtml(d.emoji || "🧩")} ${escHtml(d.name)}</button>`;
+        }).join("");
+        deptBtns.querySelectorAll("button[data-dept]").forEach((b) => b.addEventListener("click", () => {
+          deptSel.value = b.dataset.dept;
+          paintDept();
+        }));
+        deptBtns.style.display = "flex";
+        paintDept();
       }
       const svcSel = document.getElementById("new-ticket-service");
       if (svcSel && services.length) {
@@ -759,7 +776,7 @@ async function renderTicketsList(body) {
     if (!subject || !message) { notify("موضوع و متن پیام الزامی است."); return; }
     const payload = { subject, message, priority: document.getElementById("new-ticket-priority").value || "medium" };
     const deptSel = document.getElementById("new-ticket-dept");
-    if (deptSel && deptSel.style.display !== "none" && deptSel.value) payload.department_id = Number(deptSel.value);
+    if (deptSel && deptSel.value) payload.department_id = Number(deptSel.value);
     const svcSel = document.getElementById("new-ticket-service");
     if (svcSel && svcSel.value) {
       const [kind, id] = svcSel.value.split(":");
@@ -2659,7 +2676,9 @@ async function renderStore() {
       try {
         const paygInfo = await api("/api/payg/info");
         if (paygInfo.enabled) {
-          paygRow = `<div class="list-row" id="payg-entry-row"><div class="list-row-main"><div class="list-row-ic">${escHtml(paygInfo.emoji || "💳")}</div><div class="list-row-text"><span class="list-row-title">${escHtml(paygInfo.title || "پرداخت به‌ازای مصرف")}</span><span class="list-row-sub">بدون حجم و زمان ثابت؛ فقط مصرف واقعی از کیف پول کسر می‌شود</span></div></div><span class="list-row-chev">‹</span></div>`;
+          const paygHex = { primary: "#2563eb", success: "#16a34a", danger: "#dc2626" }[paygInfo.button_color];
+          const paygStyle = paygHex ? ` style="background:${paygHex};color:#fff;border-color:${paygHex};"` : "";
+          paygRow = `<div class="list-row" id="payg-entry-row"${paygStyle}><div class="list-row-main"><div class="list-row-ic">${escHtml(paygInfo.emoji || "💳")}</div><div class="list-row-text"><span class="list-row-title">${escHtml(paygInfo.title || "پرداخت به‌ازای مصرف")}</span><span class="list-row-sub">بدون حجم و زمان ثابت؛ فقط مصرف واقعی از کیف پول کسر می‌شود</span></div></div><span class="list-row-chev">‹</span></div>`;
         }
       } catch (e) {}
       try {
