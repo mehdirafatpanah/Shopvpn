@@ -208,12 +208,9 @@ class AlirezaProvider(BasePanelProvider):
                 updated["limitIp"] = int(user_limit)
             await self._update_client(session, inbound_id, client["id"], updated, "بروزرسانی کاربر")
             if reset_usage:
-                try:
-                    await self._api(
-                        session, "POST", f"inbounds/{inbound_id}/resetClientTraffic/{username}", "ریست مصرف",
-                    )
-                except PanelError:
-                    pass
+                await self._api(
+                    session, "POST", f"inbounds/{inbound_id}/resetClientTraffic/{username}", "ریست مصرف",
+                )
         return PanelUserResult(username=username, subscription_url=self._sub_url(updated.get("subId")), raw=updated)
 
     async def revoke_credentials(self, username: str) -> PanelUserResult:

@@ -500,9 +500,14 @@ class ThreeXUIProvider(BasePanelProvider):
 
                 if reset_usage:
                     try:
-                        await session.post(f"{self._base_url()}/panel/api/inbounds/{inbound_id}/resetClientTraffic/{username}")
-                    except aiohttp.ClientError:
-                        pass
+                        async with session.post(
+                            f"{self._base_url()}/panel/api/inbounds/{inbound_id}/resetClientTraffic/{username}"
+                        ) as rresp:
+                            if rresp.status >= 400:
+                                rtext = await rresp.text()
+                                raise PanelError(f"خطا در ریست مصرف کاربر روی پنل (کد {rresp.status}): {rtext[:300]}")
+                    except aiohttp.ClientError as e:
+                        raise PanelError(f"خطا در ریست مصرف کاربر روی پنل: {e}") from e
 
         sub_id = updated_client.get("subId")
         sub_url = f"{sub_base_url.rstrip('/')}/{sub_id}" if (sub_id and sub_base_url) else ""
