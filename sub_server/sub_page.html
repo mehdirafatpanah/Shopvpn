@@ -89,6 +89,19 @@ h3{font-size:17px;font-weight:800;margin:0 0 12px;display:flex;justify-content:s
 .vc .r{display:flex;align-items:center;gap:8px;margin-top:6px}
 .vc .r .n{flex:1;min-width:0;direction:ltr;text-align:left;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .vh .sm{margin-inline-start:6px}
+/* موبایل: متن کامل لینک/آدرس‌ها (ساب، DoH/DoT پنل Doctor DNS، آدرس‌های W-UI) باید در عرض صفحه دیده و خوانده شود؛ نه با … بریده شود و نه از صفحه بیرون بزند */
+@media(max-width:959px){
+.sub{flex-wrap:wrap}
+.sub code{flex:1 1 100%;overflow:visible;text-overflow:clip;white-space:normal;overflow-wrap:anywhere;word-break:break-all;font-size:12.5px;line-height:1.7}
+.sub .sm{flex:1 1 auto;justify-content:center}
+.vr{flex-wrap:wrap;gap:4px 10px}
+.vr small{min-width:0;flex:1 1 100%}
+.vr code{flex:1 1 100%;overflow:visible;text-overflow:clip;white-space:normal;overflow-wrap:anywhere;word-break:break-all}
+.vc .r{flex-wrap:wrap}
+.vc .r .n{flex:1 1 100%;order:3;overflow:visible;text-overflow:clip;white-space:normal;overflow-wrap:anywhere;word-break:break-all}
+.vc .r .tag{order:1}
+.vc .r .sm{order:2;margin-inline-start:auto}
+}
 details{border-bottom:1px solid var(--line)}
 details:first-of-type{border-top:1px solid var(--line)}
 summary{list-style:none;padding:14px 2px;font-weight:600;display:flex;justify-content:space-between;cursor:pointer}
