@@ -4106,6 +4106,7 @@ class AdminSvcMigrateBody(BaseModel):
     product_id: int = 0
     notify_users: bool = True
     disable_old: bool = False
+    delete_old: bool = True
 
 
 @app.get("/api/custom-configs/{custom_config_id}/panel-targets")
@@ -4133,7 +4134,8 @@ async def api_admin_custom_config_migrate_panel(custom_config_id: int, body: Adm
     cc = _admin_get_custom_config_or_404(custom_config_id)
     if cc["source"] == "test":
         raise HTTPException(403, tr("این قابلیت برای کانفیگ تست در دسترس نیست."))
-    opts = pm.Options(notify_users=body.notify_users, retarget_sales=False, disable_old=body.disable_old)
+    opts = pm.Options(notify_users=body.notify_users, retarget_sales=False, disable_old=body.disable_old,
+                      delete_old=body.delete_old)
     product, dest_id = None, int(body.dest_id or 0)
     if body.product_id:
         product = await asyncio.to_thread(db.pm_resolve_product, body.product_kind, body.product_id)
@@ -4172,7 +4174,8 @@ async def api_admin_custom_config_migrate_panel(custom_config_id: int, body: Adm
                             + (f" (محصول «{report['product_name']}»)" if report.get("product_name") else "")
                             + " منتقل شد (پنل وب)",
                             "user", cc["user_id"])
-    return {"status": "ok", **{k: report.get(k) for k in ("source_name", "dest_name", "product_name", "notified", "estimated")}}
+    return {"status": "ok", **{k: report.get(k) for k in ("source_name", "dest_name", "product_name", "notified", "estimated",
+                                                   "old_deleted", "old_delete_failed")}}
 
 
 @app.get("/api/custom-configs/{custom_config_id}/history")
@@ -4215,8 +4218,8 @@ async def api_admin_custom_config_delete(custom_config_id: int, admin=Depends(re
     از دیتابیس. برخلاف «قطع دسترسی» که فقط لینک را عوض می‌کند، این عملیات
     برگشت‌ناپذیر است و کاربر را کاملاً از این سرویس محروم می‌کند."""
     cc = _admin_get_custom_config_or_404(custom_config_id)
-    if cc["source"] == "test":
-        raise HTTPException(403, tr("این قابلیت برای کانفیگ تست در دسترس نیست."))
+    # حذف سرویس تست (به‌خصوص منقضی یا بعد از حذف پنل) باید مثل بقیه‌ی سرویس‌ها ممکن باشد؛
+    # سهمیه‌ی تست کاربر (users.test_used) شمارنده است و با حذف رکورد برنمی‌گردد.
     if cc["panel_server_id"]:
         server = await asyncio.to_thread(db.get_panel_server, cc["panel_server_id"])
         if server:
@@ -5605,6 +5608,7 @@ class PaygSettingsBody(BaseModel):
     alert3_text: Optional[str] = None
     payg_name: Optional[str] = None
     payg_emoji: Optional[str] = None
+    payg_color: Optional[str] = None
     retention_days: Optional[int] = None
 
 
@@ -5740,6 +5744,7 @@ def api_payg_overview(admin=Depends(require_permission("catalog")), _mt=Depends(
         "payg_name": (db.get_setting(payg.PAYG_NAME_KEY, "") or "").strip(),
         "retention_days": payg.get_retention_days(db),
         "payg_emoji": (db.get_setting(payg.PAYG_EMOJI_KEY, "") or "").strip(),
+        "payg_color": payg.get_payg_color(db),
         "payg_emoji_default": payg.PAYG_EMOJI_DEFAULT,
         "payg_emoji_max": payg.PAYG_EMOJI_MAX,
         "payg_name_default": payg._DEFAULT_NAME,
@@ -5816,6 +5821,14 @@ def api_payg_settings(body: PaygSettingsBody, admin=Depends(require_permission("
             raise HTTPException(400, tr(f"ایموجی نمی‌تواند بیشتر از {payg.PAYG_EMOJI_MAX} نویسه باشد."))
         db.set_setting(payg.PAYG_EMOJI_KEY, emoji)
         changes.append("payg_emoji")
+    if body.payg_color is not None:
+        color = body.payg_color.strip().lower()
+        if color == "default":
+            color = payg.PAYG_COLOR_DEFAULT
+        if color != "" and color not in payg.PAYG_COLORS:
+            raise HTTPException(400, tr("رنگ دکمه نامعتبر است."))
+        db.set_setting(payg.PAYG_COLOR_KEY, color)
+        changes.append("payg_color")
     for n in (1, 2, 3):
         b_mode, b_value, b_text = (getattr(body, f"alert{n}_mode"), getattr(body, f"alert{n}_value"), getattr(body, f"alert{n}_text"))
         mode_key, value_key, text_key = payg._ALERT_KEYS[n][:3]
@@ -7310,6 +7323,8 @@ def api_tickets_delete_closed(admin=Depends(require_permission("tickets"))):
 
 class TicketDepartmentBody(BaseModel):
     name: Optional[str] = None
+    emoji: Optional[str] = None
+    button_color: Optional[str] = None
     is_active: Optional[bool] = None
     sort_order: Optional[int] = None
 
@@ -7328,7 +7343,7 @@ def api_ticket_departments(admin=Depends(get_current_admin)):
 @app.post("/api/ticket-departments")
 def api_ticket_department_create(body: TicketDepartmentBody, admin=Depends(require_permission("tickets"))):
     try:
-        dep_id = db.create_ticket_department(body.name or "", body.sort_order)
+        dep_id = db.create_ticket_department(body.name or "", body.sort_order, body.emoji or "", body.button_color or "")
     except ValueError as exc:
         raise HTTPException(400, tr(str(exc)))
     db.log_admin_action(admin["id"], "ticket_department_create", f"{body.name} (پنل وب - {admin['username']})", "ticket_department", dep_id)
@@ -7338,7 +7353,8 @@ def api_ticket_department_create(body: TicketDepartmentBody, admin=Depends(requi
 @app.put("/api/ticket-departments/{department_id}")
 def api_ticket_department_update(department_id: int, body: TicketDepartmentBody, admin=Depends(require_permission("tickets"))):
     try:
-        found = db.update_ticket_department(department_id, name=body.name, is_active=body.is_active, sort_order=body.sort_order)
+        found = db.update_ticket_department(department_id, name=body.name, is_active=body.is_active, sort_order=body.sort_order, emoji=body.emoji,
+                                          button_color=body.button_color)
     except ValueError as exc:
         raise HTTPException(400, tr(str(exc)))
     if not found:
@@ -9101,6 +9117,7 @@ class PanelMigrationBody(BaseModel):
     notify_users: bool = True
     retarget_sales: bool = True
     disable_old: bool = False
+    delete_old: bool = False
     allow_estimate: bool = True
 
 
@@ -9731,6 +9748,31 @@ def api_delete_panel_server(server_id: int, force: bool = False, admin=Depends(r
     return {"ok": True, "removed_custom_configs": removed}
 
 
+@app.get("/api/panel-servers/{server_id}/expired-accounts")
+async def api_panel_expired_accounts(server_id: int, admin=Depends(require_permission("panels")), _fa=Depends(require_full_access_tenant)):
+    """تعداد اکانت‌های منقضی‌ی ساخته‌شده توسط ربات روی این پنل (پیش‌نمایش قبل از حذف دستی)."""
+    if not await asyncio.to_thread(db.get_panel_server, server_id):
+        raise HTTPException(404, tr("یافت نشد."))
+    import cleanup_loop
+    return await asyncio.to_thread(cleanup_loop.expired_accounts_summary, db, server_id)
+
+
+@app.post("/api/panel-servers/{server_id}/purge-expired")
+async def api_panel_purge_expired(server_id: int, admin=Depends(require_permission("panels")), _fa=Depends(require_full_access_tenant)):
+    """حذف دستی اکانت‌های منقضی‌شده‌ی این پنل؛ فقط اکانت‌هایی که از طریق ربات ساخته شده‌اند."""
+    server = await asyncio.to_thread(db.get_panel_server, server_id)
+    if not server:
+        raise HTTPException(404, tr("یافت نشد."))
+    import cleanup_loop
+    result = await cleanup_loop.purge_expired_for_panel(db, server_id, admin["username"])
+    await asyncio.to_thread(
+        db.log_admin_action, admin["id"], "panel_purge_expired",
+        f"پنل #{server_id}: {result['deleted']} حذف، {result['failed']} ناموفق از {result['total']} منقضی (پنل وب)",
+        "panel", server_id,
+    )
+    return result
+
+
 @app.post("/api/panel-servers/{server_id}/test")
 async def api_test_panel_server(server_id: int, admin=Depends(require_permission("panels")), _fa=Depends(require_full_access_tenant)):
     server = (await asyncio.to_thread(db.get_panel_server, server_id))
@@ -9979,7 +10021,8 @@ async def api_panel_migration_run(server_id: int, body: PanelMigrationBody, admi
     if not plan.get("ok"):
         raise HTTPException(400, plan.get("error") or tr("مهاجرت ممکن نیست."))
     opts = pm.Options(notify_users=body.notify_users, retarget_sales=body.retarget_sales,
-                      disable_old=body.disable_old, allow_estimate=body.allow_estimate)
+                      disable_old=body.disable_old, allow_estimate=body.allow_estimate,
+                      delete_old=body.delete_old)
     tenant_db = main_db
     admin_id = admin["id"]
     token = _bot_token()
