@@ -87,6 +87,7 @@ import ai_support
 import buy_guide
 import receipt_ai_check
 import report_router
+import premium_emoji
 from md_utils import escape_md
 import dedicated_sub
 import card_to_card_payment
@@ -2294,7 +2295,8 @@ def _ticket_to_dict(t):
 def api_ticket_departments_public(auth=Depends(get_verified_user)):
     """دسته‌بندی‌های فعال تیکت (قابل ویرایش از پنل وب) برای فرم ثبت تیکت."""
     _, db, _ = auth
-    return [{"id": d["id"], "name": d["name"]} for d in db.list_ticket_departments(True)]
+    return [{"id": d["id"], "name": d["name"], "emoji": (d["emoji"] or "").strip() or "🧩",
+             "button_color": (d["button_color"] or "").strip()} for d in db.list_ticket_departments(True)]
 
 
 @app.get("/api/tickets")
@@ -4346,7 +4348,7 @@ async def _complete_generic_gateway_payment(db: Database, tenant: "Tenant", invo
         # کارت‌به‌کارت خودکار فقط وضعیت فاکتور را نشان می‌دهد و چیزی تحویل نمی‌داد؛
         # در نتیجه کاربر هیچ کانفیگی نمی‌گرفت. حالا مثل بقیه‌ی درگاه‌ها همین‌جا ساخته و تحویل می‌شود.
         import payment_delivery
-        _bot = Bot(token=tenant.bot_token, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
+        _bot = premium_emoji.new_bot(tenant.bot_token, db)
         try:
             result_text = await payment_delivery.finalize_paid_order(db, _bot, order_id)
         except Exception:
@@ -5483,7 +5485,7 @@ async def api_custom_button_click(button_id: int, auth=Depends(require_joined)):
         raise HTTPException(status_code=400, detail=tr("این گزینه فقط داخل تلگرام در دسترس است."))
     import custom_menu_buttons
     await asyncio.to_thread(db.cm_add_click, button_id)
-    bot = Bot(token=tenant.bot_token, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
+    bot = premium_emoji.new_bot(tenant.bot_token, db)
     try:
         sent = await custom_menu_buttons.send_parts(bot, tg_id, btn["parts"])
     finally:
