@@ -736,13 +736,23 @@ class ResellersMixin:
         دارند، درصدی کارمزد به کیف پول (referral_credit) خودِ نماینده اضافه می‌شود.
         این تابع را reward_referrer_if_first_purchase صدا می‌زند تا نیازی به تغییر
         هیچ‌کدام از ~۱۷ نقطه‌ی تکمیل سفارش در کل پروژه (بات، پنل ادمین، مینی‌اپ،
-        وبهوک درگاه‌ها) نباشد."""
-        if not paid_amount or paid_amount <= 0:
-            return
+        وبهوک درگاه‌ها) نباشد.
+        هر بار که مشتری نماینده دارد ولی کارمزد واریز نمی‌شود، دلیلش در لاگ
+        (logger «inline_commission») ثبت می‌شود تا عیب‌یابی روی سرور ممکن باشد."""
+        import logging
+        log = logging.getLogger("inline_commission")
         if self.get_setting("reseller_inline_commission_enabled", "1") != "1":
+            owner_probe = self._inline_commission_owner(buyer_tg_id)
+            if owner_probe:
+                log.warning("commission skipped: setting reseller_inline_commission_enabled is off (buyer=%s owner=%s)",
+                            buyer_tg_id, owner_probe)
             return
         owner_id = self._inline_commission_owner(buyer_tg_id)
         if not owner_id:
+            return
+        if not paid_amount or paid_amount <= 0:
+            log.warning("commission skipped: paid_amount=%r (buyer=%s owner=%s) - the caller passed a zero/empty price",
+                        paid_amount, buyer_tg_id, owner_id)
             return
         # رفع باگ: قبلاً اینجا فقط owner_reseller_id مشتری چک می‌شد، نه اینکه خودِ
         # نماینده هنوز inline_reseller_enabled باشد یا نه. یعنی حتی بعد از اینکه
@@ -751,6 +761,7 @@ class ResellersMixin:
         # برچسبِ owner_reseller_id عمداً هنگام غیرفعال‌سازی پاک نمی‌شود (برای حفظ
         # سابقه/امکان فعال‌سازی مجدد بدون گم‌شدن مشتریان). این چک آن رخنه را می‌بندد.
         if not self.is_inline_reseller(owner_id):
+            log.warning("commission skipped: owner %s is not an enabled inline reseller (buyer=%s)", owner_id, buyer_tg_id)
             return
         # درصد کمیسیون حالا مخصوص هر نماینده است (نه یک تنظیم سراسری مشترک بین
         # همه)؛ فقط برای نماینده‌های قدیمی که از مسیر قبلی (بدون درصد اختصاصی)
@@ -766,9 +777,12 @@ class ResellersMixin:
         else:
             percent = int(self.get_setting("reseller_inline_commission_percent", "10") or 0)
         if percent <= 0:
+            log.warning("commission skipped: percent=%s for owner %s (buyer=%s)", percent, owner_id, buyer_tg_id)
             return
         commission = (paid_amount * percent) // 100
         if commission <= 0:
+            log.warning("commission skipped: computed commission=%s (amount=%s percent=%s owner=%s)",
+                        commission, paid_amount, percent, owner_id)
             return
         self.add_wallet_credit(owner_id, commission, "reseller_commission", "کارمزد فروش مشتریان لینک اختصاصی")
         with self._get_conn() as conn:

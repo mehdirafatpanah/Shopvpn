@@ -1997,6 +1997,10 @@ class DatabaseBase:
 
     def _migrate_columns(self, conn):
         self._migrate_test_config_plans(conn)
+        if self._column_exists(conn, "ticket_departments", "id") and not self._column_exists(conn, "ticket_departments", "emoji"):
+            conn.execute("ALTER TABLE ticket_departments ADD COLUMN emoji TEXT NOT NULL DEFAULT ''")
+        if self._column_exists(conn, "ticket_departments", "id") and not self._column_exists(conn, "ticket_departments", "button_color"):
+            conn.execute("ALTER TABLE ticket_departments ADD COLUMN button_color TEXT NOT NULL DEFAULT ''")
         if self._column_exists(conn, "scheduled_broadcasts", "id"):
             for _col, _ddl in (("source_chat_id", "INTEGER"), ("source_message_id", "INTEGER"), ("source_message_ids", "TEXT NOT NULL DEFAULT ''"), ("target", "TEXT NOT NULL DEFAULT 'all'")):
                 if not self._column_exists(conn, "scheduled_broadcasts", _col):

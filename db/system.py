@@ -1943,6 +1943,22 @@ class SystemMixin:
             ).fetchall()
 
 
+    def get_expired_custom_configs_for_panel(self, server_id: int, now_iso: str):
+        """اکانت‌های منقضی‌شده‌ی یک پنل که از طریق ربات ساخته شده‌اند (ردیف custom_configs دارند).
+
+        نامحدود، On-hold (هنوز شروع نشده) و سرویس‌های دارای تمدید خودکار عمداً حذف نمی‌شوند؛
+        اکانت‌هایی که مستقیم روی خود پنل ساخته شده‌اند هیچ ردیفی اینجا ندارند و دست‌نخورده می‌مانند."""
+        with self._get_conn() as conn:
+            return conn.execute(
+                "SELECT * FROM custom_configs "
+                "WHERE panel_server_id=? AND status='active' AND duration_days>0 "
+                "AND expires_at IS NOT NULL AND expires_at<>'' AND expires_at<=? "
+                "AND COALESCE(auto_renew,0)=0 "
+                "ORDER BY expires_at ASC, id ASC",
+                (int(server_id), now_iso),
+            ).fetchall()
+
+
     def mark_cleanup_soft_disabled(self, custom_config_id: int, at_iso: str) -> bool:
         with self._get_conn() as conn:
             cur = conn.execute(

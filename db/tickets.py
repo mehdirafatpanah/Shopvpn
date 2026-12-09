@@ -6,6 +6,27 @@ from .constants import *
 #‍​‌‌​​​‌‌​‌‌​​‌​‌​‌‌​‌‌​​​‌‌​​‌​‌​‌‌​‌‌‌​​‌‌​‌‌‌‌​‌‌‌​​‌​‍
 
 PRIORITIES = ("low", "medium", "high")
+DEPARTMENT_EMOJI_DEFAULT = "🧩"
+DEPARTMENT_EMOJI_MAX = 8
+DEPARTMENT_COLORS = ("primary", "success", "danger")
+
+
+def clean_department_color(value) -> str:
+    """رنگ دکمه‌ی دسته‌ی تیکت: primary/success/danger؛ خالی یا default = پیش‌فرض."""
+    value = str(value or "").strip().lower()
+    if value in ("", "default"):
+        return ""
+    if value not in DEPARTMENT_COLORS:
+        raise ValueError("رنگ دکمه نامعتبر است.")
+    return value
+
+
+def clean_department_emoji(value) -> str:
+    """ایموجی دسته‌ی تیکت: فاصله‌ها حذف می‌شود؛ خالی = پیش‌فرض."""
+    value = "".join(str(value or "").split())
+    if len(value) > DEPARTMENT_EMOJI_MAX:
+        raise ValueError("ایموجی خیلی بلند است.")
+    return value
 
 
 def normalize_priority(value) -> str:
@@ -586,8 +607,10 @@ class TicketsMixin:
                 )
         self.set_setting("ticket_departments_seeded", "1")
 
-    def create_ticket_department(self, name: str, sort_order: int = None) -> int:
+    def create_ticket_department(self, name: str, sort_order: int = None, emoji: str = "", button_color: str = "") -> int:
         name = (name or "").strip()
+        emoji = clean_department_emoji(emoji)
+        button_color = clean_department_color(button_color)
         if not name:
             raise ValueError("نام دسته‌بندی نمی‌تواند خالی باشد.")
         self.ensure_ticket_departments()
@@ -598,13 +621,14 @@ class TicketsMixin:
                 row = conn.execute("SELECT COALESCE(MAX(sort_order), 0) AS m FROM ticket_departments").fetchone()
                 sort_order = int(row["m"] or 0) + 10
             cur = conn.execute(
-                "INSERT INTO ticket_departments(name, sort_order, is_active) VALUES (?, ?, 1)",
-                (name, int(sort_order)),
+                "INSERT INTO ticket_departments(name, sort_order, is_active, emoji, button_color) VALUES (?, ?, 1, ?, ?)",
+                (name, int(sort_order), emoji, button_color),
             )
             return cur.lastrowid
 
     def update_ticket_department(self, department_id: int, name: str = None,
-                                 is_active: bool = None, sort_order: int = None) -> bool:
+                                 is_active: bool = None, sort_order: int = None, emoji: str = None,
+                                 button_color: str = None) -> bool:
         self.ensure_ticket_departments()
         with self._get_conn() as conn:
             row = conn.execute("SELECT * FROM ticket_departments WHERE id=?", (department_id,)).fetchone()
@@ -625,6 +649,10 @@ class TicketsMixin:
                 fields.append("is_active=?"); params.append(1 if is_active else 0)
             if sort_order is not None:
                 fields.append("sort_order=?"); params.append(int(sort_order))
+            if emoji is not None:
+                fields.append("emoji=?"); params.append(clean_department_emoji(emoji))
+            if button_color is not None:
+                fields.append("button_color=?"); params.append(clean_department_color(button_color))
             if fields:
                 params.append(department_id)
                 conn.execute(f"UPDATE ticket_departments SET {', '.join(fields)} WHERE id=?", params)

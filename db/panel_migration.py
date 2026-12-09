@@ -193,17 +193,20 @@ class PanelMigrationMixin:
     def pm_dest_products(self) -> list:
         """محصولات قابل‌انتخاب به‌عنوان مقصد انتقال یک اشتراک (فروش + پلن کانفیگ شخصی) به‌همراه پنلشان."""
         out = []
+        paths = self.get_category_path_names()  # «والد › فرزند»؛ مثل بخش «اختصاص محصول به کاربر»
         with self._get_conn() as conn:
             rows = conn.execute(
-                "SELECT id, name, provision_server_id AS panel_id FROM products "
+                "SELECT id, name, category_id, provision_server_id AS panel_id FROM products "
                 "WHERE provision_server_id IS NOT NULL AND is_active=1 AND COALESCE(is_hidden,0)=0 ORDER BY id"
             ).fetchall()
-            out += [{"kind": "product", "id": r["id"], "name": r["name"], "panel_id": r["panel_id"]} for r in rows]
+            out += [{"kind": "product", "id": r["id"], "name": r["name"], "panel_id": r["panel_id"],
+                     "category": paths.get(int(r["category_id"] or 0), "")} for r in rows]
             rows = conn.execute(
                 "SELECT id, name, panel_server_id AS panel_id FROM custom_config_products "
                 "WHERE is_active=1 ORDER BY sort_order, id"
             ).fetchall()
-            out += [{"kind": "custom", "id": r["id"], "name": r["name"], "panel_id": r["panel_id"]} for r in rows]
+            out += [{"kind": "custom", "id": r["id"], "name": r["name"], "panel_id": r["panel_id"],
+                     "category": "کانفیگ شخصی"} for r in rows]
         return out
 
     def pm_resolve_product(self, kind: str, product_id: int):
