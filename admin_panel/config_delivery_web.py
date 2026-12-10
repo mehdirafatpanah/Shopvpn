@@ -57,7 +57,7 @@ async def _send_tutorial_picker_web(bot_token: str, user_tg_id: int, db) -> None
             "inline_keyboard": [
                 [{"text": f"{d['emoji']} {d['name']}", "callback_data": f"tut_pick:{d['id']}"}]
                 for d in tutorials
-            ]
+            ] + [[{"text": "🏠 بازگشت به منوی اصلی", "callback_data": "go_home"}]]
         }
         await tg_send(
             bot_token, user_tg_id,
