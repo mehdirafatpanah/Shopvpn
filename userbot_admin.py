@@ -148,7 +148,7 @@ def create_userbot_router(db) -> Router:
             [InlineKeyboardButton(text=f"{tr('🚫 لیست استثناها')} ({len(await asyncio.to_thread(db.list_userbot_exceptions))})", callback_data="adm_ub_ex")],
             [InlineKeyboardButton(text=f"{tr('🤝 چت‌های تحویل‌شده به انسان')} ({humans})", callback_data="adm_ub_humans")],
             *login_buttons("ub", creds is not None),
-            [InlineKeyboardButton(text=tr("⬅️ بازگشت"), callback_data="adm_cat:access")],
+            [InlineKeyboardButton(text=tr("⬅️ بازگشت"), callback_data="adm_cat:support")],
         ]
         await _show(call, text, _kb(rows))
 

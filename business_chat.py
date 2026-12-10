@@ -468,7 +468,7 @@ def create_business_router(db, language_mw=None) -> Router:
         ]
         if biz_mode is False:
             rows.insert(0, [InlineKeyboardButton(text=tr("🛠 باز کردن BotFather"), url="https://t.me/BotFather")])
-        rows.append([InlineKeyboardButton(text=tr("⬅️ بازگشت"), callback_data="adm_cat:access")])
+        rows.append([InlineKeyboardButton(text=tr("⬅️ بازگشت"), callback_data="adm_cat:support")])
         await _show(call, text, _admin_kb_rows(rows))
 
     @router.callback_query(F.data == "adm_business_settings")
