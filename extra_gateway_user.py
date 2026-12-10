@@ -16,6 +16,7 @@ from aiogram.types import (
 import extra_gateway_payment as egp
 #‍​‌‌​​​‌‌​‌‌​​‌​‌​‌‌​‌‌​​​‌‌​​‌​‌​‌‌​‌‌‌​​‌‌​‌‌‌‌​‌‌‌​​‌​‍
 import extra_gateway_registry as registry
+import keyboards as kb
 from states import BuyFlow, CustomConfigFlow, RenewalFlow, WalletTopup
 
 logger = logging.getLogger("extra_gateway_user")
@@ -60,7 +61,7 @@ async def present_invoice(target: Message, bot: Bot, gateway: str, result: dict,
     if gateway == "tetra98" and bot_url:
         rows.append([InlineKeyboardButton(text=tr("🤖 پرداخت از داخل ربات تترا۹۸"), url=bot_url)])
     rows.append([InlineKeyboardButton(text=tr("🔄 بررسی وضعیت پرداخت"), callback_data=f"xgw_check:{result['invoice_id']}")])
-    await target.answer("\n".join(lines), reply_markup=InlineKeyboardMarkup(inline_keyboard=rows))
+    await target.answer("\n".join(lines), reply_markup=kb.with_home(rows))
 
 
 def register_early(router, db, is_main_bot: bool):

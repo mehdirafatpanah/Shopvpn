@@ -1474,10 +1474,25 @@ def tutorial_bind_group_kb(tutorial_id: int, group_idx: int, selected: set) -> I
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
+def home_row() -> list:
+    return [InlineKeyboardButton(text=tr("🏠 بازگشت به منوی اصلی"), callback_data="go_home")]
+
+
+def with_home(rows: list) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[*rows, home_row()])
+
+
+def tutorial_nav_kb(has_list: bool) -> InlineKeyboardMarkup:
+    rows = []
+    if has_list:
+        rows.append([InlineKeyboardButton(text=tr("📚 بازگشت به لیست آموزش‌ها"), callback_data="svc_tutorial")])
+    return with_home(rows)
+
+
 def tutorial_devices_user_kb(devices) -> InlineKeyboardMarkup:
     """کیبورد انتخاب آموزش برای کاربر (هر دکمه یک آموزش با عنوان خودش)."""
     rows = [[InlineKeyboardButton(text=f"{d['emoji']} {d['name']}", callback_data=f"tut_pick:{d['id']}")] for d in devices]
-    return InlineKeyboardMarkup(inline_keyboard=rows)
+    return with_home(rows)
 
 
 

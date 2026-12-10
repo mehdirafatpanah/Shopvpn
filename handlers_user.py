@@ -430,7 +430,8 @@ def create_user_router(db, is_main_bot: bool = True, bot_manager=None) -> Router
         if seconds > 0:
             await schedule_message_autodelete(db, chat_id, message_id, seconds)
 
-    def _card_pay_markup(cfg: dict, card_number, holder, amount_toman: int, extra_rows=None, back_cb: str = None):
+    def _card_pay_markup(cfg: dict, card_number, holder, amount_toman: int, extra_rows=None, back_cb: str = None,
+                         cancellable: bool = False):
         """دکمه‌های کپی (CopyTextButton) + دکمه‌های اضافه + بازگشت به کیف پول."""
         style_kw = {"style": cfg["btn_style"]} if cfg.get("btn_style") else {}
         rows = []
@@ -442,7 +443,10 @@ def create_user_router(db, is_main_bot: bool = True, bot_manager=None) -> Router
         rows.extend(extra_rows or [])
         if back_cb and cfg.get("back_to_wallet"):
             rows.append([InlineKeyboardButton(text=tr("⬅️ بازگشت به کیف پول"), callback_data=back_cb)])
-        return InlineKeyboardMarkup(inline_keyboard=rows) if rows else None
+        if cancellable:
+            rows.append([InlineKeyboardButton(text=tr("❌ انصراف"), callback_data="cancel_flow")])
+            return InlineKeyboardMarkup(inline_keyboard=rows)
+        return kb.with_home(rows)
 
     async def _send_card2card_details(target, intro_lines: list, final_price: int, back_cb: str = None):
         """بعد از اینکه کاربر از لیست روش‌های پرداخت گزینه‌ی «کارت‌به‌کارت» را انتخاب کرد،
@@ -466,7 +470,7 @@ def create_user_router(db, is_main_bot: bool = True, bot_manager=None) -> Router
         text = card_payment_ui.build_text(
             cfg, intro_lines, card_number, card_holder, bank_name, int(final_price), auto=False,
         )
-        markup = _card_pay_markup(cfg, card_number, card_holder, int(final_price), back_cb=back_cb)
+        markup = _card_pay_markup(cfg, card_number, card_holder, int(final_price), back_cb=back_cb, cancellable=True)
         rich_html = card_payment_ui.build_rich_html(
             cfg, intro_lines, card_number, card_holder, bank_name, int(final_price), auto=False,
         ) if rich_message.rich_allowed(db, _uid) else None
@@ -590,7 +594,7 @@ def create_user_router(db, is_main_bot: bool = True, bot_manager=None) -> Router
         await target_message.answer(
             f"{tr('💠 فاکتور پرداخت')} «{gw_row['name']}» {tr('ساخته شد. روی دکمه‌ی زیر بزن و پرداخت رو تکمیل کن.')}\n"
             f"به‌محض تایید پرداخت توسط درگاه، {noun} شما به‌صورت خودکار {verb}.",
-            reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
+            reply_markup=kb.with_home([[
                 InlineKeyboardButton(text=tr("🔗 رفتن به صفحه‌ی پرداخت"), url=result["invoice_url"]),
             ]]),
         )
@@ -3007,6 +3011,12 @@ def create_user_router(db, is_main_bot: bool = True, bot_manager=None) -> Router
         await _send_card_auto_details(
             call.message, intro_lines, "order", order_id, call.from_user.id, order["final_price"],
         )
+    @router.callback_query(F.data == "go_home")
+    async def cb_go_home(call: CallbackQuery, state: FSMContext):
+        await state.clear()
+        await call.answer()
+        await _show_main_menu_after_exit(call.message, call.from_user.id)
+
     @router.callback_query(F.data == "cancel_flow")
     async def cb_cancel_flow(call: CallbackQuery, state: FSMContext):
         data = await state.get_data()
@@ -3045,7 +3055,7 @@ def create_user_router(db, is_main_bot: bool = True, bot_manager=None) -> Router
             return
         await call.message.answer(
             db.get_text('handlers_user.auto_bed9e374', '🪙 فاکتور پرداخت ساخته شد. روی دکمه\u200cی زیر بزن، ارز و مبلغ رو انتخاب کن و پرداخت رو تکمیل کن.\n⏳ اعتبار این فاکتور فقط ۸۰ دقیقه است.\nبه\u200cمحض تایید تراکنش روی بلاک\u200cچین، سفارش شما به\u200cصورت خودکار تحویل داده می\u200cشود.'),
-            reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
+            reply_markup=kb.with_home([[
                 InlineKeyboardButton(text=tr("🔗 رفتن به صفحه‌ی پرداخت"), url=result["invoice_url"]),
             ]]),
         )
@@ -3076,7 +3086,7 @@ def create_user_router(db, is_main_bot: bool = True, bot_manager=None) -> Router
         invoice_row = (await asyncio.to_thread(db.get_abangateway_invoice_by_invoice_id, result["invoice_id"]))
         await call.message.answer(
             db.get_text('handlers_user.auto_12ea9cde', '💳 فاکتور پرداخت ساخته شد. روی دکمه\u200cی زیر بزن و پرداخت رو تکمیل کن.\n⏳ اعتبار این فاکتور محدود است.\nمعمولاً به\u200cمحض واریز، سفارش خودکار تحویل داده می\u200cشود؛ اگر چند دقیقه طول کشید، دکمه\u200cی «بررسی وضعیت پرداخت» را بزن.'),
-            reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+            reply_markup=kb.with_home([
                 [InlineKeyboardButton(text=tr("🔗 رفتن به صفحه‌ی پرداخت"), url=result["payment_url"])],
                 [InlineKeyboardButton(text=tr("🔄 بررسی وضعیت پرداخت"), callback_data=f"check_aban:{invoice_row['id']}")],
             ]),
@@ -3108,7 +3118,7 @@ def create_user_router(db, is_main_bot: bool = True, bot_manager=None) -> Router
         invoice_row = (await asyncio.to_thread(db.get_blupal_invoice_by_invoice_id, result["invoice_id"]))
         await call.message.answer(
             db.get_text('handlers_user.auto_64b8f84a', '💳 فاکتور پرداخت ساخته شد. روی دکمه\u200cی زیر بزن و پرداخت رو تکمیل کن.\n⏳ اعتبار این فاکتور حدود ۳۰ دقیقه است.\nمعمولاً به\u200cمحض واریز، سفارش خودکار تحویل داده می\u200cشود؛ اگر چند دقیقه طول کشید، دکمه\u200cی «بررسی وضعیت پرداخت» را بزن.'),
-            reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+            reply_markup=kb.with_home([
                 [InlineKeyboardButton(text=tr("🔗 رفتن به صفحه‌ی پرداخت"), url=result["payment_url"])],
                 [InlineKeyboardButton(text=tr("🔄 بررسی وضعیت پرداخت"), callback_data=f"check_blupal:{invoice_row['id']}")],
             ]),
@@ -3140,7 +3150,7 @@ def create_user_router(db, is_main_bot: bool = True, bot_manager=None) -> Router
         invoice_row = (await asyncio.to_thread(db.get_noapay_invoice_by_token, result["invoice_token"]))
         await call.message.answer(
             db.get_text('handlers_user.auto_2fae0081', '⭐ فاکتور پرداخت (NoapayBot) ساخته شد. روی دکمه\u200cی زیر بزن و پرداخت رو تکمیل کن.\n⏳ اعتبار این فاکتور محدود است.\nمعمولاً به\u200cمحض واریز، سفارش خودکار تحویل داده می\u200cشود؛ اگر چند دقیقه طول کشید، دکمه\u200cی «بررسی وضعیت پرداخت» را بزن.'),
-            reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+            reply_markup=kb.with_home([
                 [InlineKeyboardButton(text=tr("🔗 رفتن به صفحه‌ی پرداخت"), url=result["payment_url"])],
                 [InlineKeyboardButton(text=tr("🔄 بررسی وضعیت پرداخت"), callback_data=f"check_noapay:{invoice_row['id']}")],
             ]),
@@ -3942,7 +3952,7 @@ def create_user_router(db, is_main_bot: bool = True, bot_manager=None) -> Router
             return
         await call.message.answer(
             db.get_text('handlers_user.auto_c7ac1436', '🪙 فاکتور پرداخت ساخته شد. روی دکمه\u200cی زیر بزن، ارز و مبلغ رو انتخاب کن و پرداخت رو تکمیل کن.\n⏳ اعتبار این فاکتور فقط ۸۰ دقیقه است.\nبه\u200cمحض تایید تراکنش روی بلاک\u200cچین، کانفیگ شما به\u200cصورت خودکار ساخته می\u200cشود.'),
-            reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
+            reply_markup=kb.with_home([[
                 InlineKeyboardButton(text=tr("🔗 رفتن به صفحه‌ی پرداخت"), url=result["invoice_url"]),
             ]]),
         )
@@ -3972,7 +3982,7 @@ def create_user_router(db, is_main_bot: bool = True, bot_manager=None) -> Router
         invoice_row = (await asyncio.to_thread(db.get_abangateway_invoice_by_invoice_id, result["invoice_id"]))
         await call.message.answer(
             db.get_text('handlers_user.auto_117e923b', '💳 فاکتور پرداخت ساخته شد. روی دکمه\u200cی زیر بزن و پرداخت رو تکمیل کن.\nمعمولاً به\u200cمحض واریز، کانفیگ خودکار ساخته می\u200cشود؛ اگر چند دقیقه طول کشید، دکمه\u200cی «بررسی وضعیت پرداخت» را بزن.'),
-            reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+            reply_markup=kb.with_home([
                 [InlineKeyboardButton(text=tr("🔗 رفتن به صفحه‌ی پرداخت"), url=result["payment_url"])],
                 [InlineKeyboardButton(text=tr("🔄 بررسی وضعیت پرداخت"), callback_data=f"check_aban:{invoice_row['id']}")],
             ]),
@@ -4003,7 +4013,7 @@ def create_user_router(db, is_main_bot: bool = True, bot_manager=None) -> Router
         invoice_row = (await asyncio.to_thread(db.get_blupal_invoice_by_invoice_id, result["invoice_id"]))
         await call.message.answer(
             db.get_text('handlers_user.auto_117e923b', '💳 فاکتور پرداخت ساخته شد. روی دکمه\u200cی زیر بزن و پرداخت رو تکمیل کن.\nمعمولاً به\u200cمحض واریز، کانفیگ خودکار ساخته می\u200cشود؛ اگر چند دقیقه طول کشید، دکمه\u200cی «بررسی وضعیت پرداخت» را بزن.'),
-            reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+            reply_markup=kb.with_home([
                 [InlineKeyboardButton(text=tr("🔗 رفتن به صفحه‌ی پرداخت"), url=result["payment_url"])],
                 [InlineKeyboardButton(text=tr("🔄 بررسی وضعیت پرداخت"), callback_data=f"check_blupal:{invoice_row['id']}")],
             ]),
@@ -4034,7 +4044,7 @@ def create_user_router(db, is_main_bot: bool = True, bot_manager=None) -> Router
         invoice_row = (await asyncio.to_thread(db.get_noapay_invoice_by_token, result["invoice_token"]))
         await call.message.answer(
             db.get_text('handlers_user.auto_2f92e15c', '⭐ فاکتور پرداخت (NoapayBot) ساخته شد. روی دکمه\u200cی زیر بزن و پرداخت رو تکمیل کن.\nمعمولاً به\u200cمحض واریز، کانفیگ خودکار ساخته می\u200cشود؛ اگر چند دقیقه طول کشید، دکمه\u200cی «بررسی وضعیت پرداخت» را بزن.'),
-            reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+            reply_markup=kb.with_home([
                 [InlineKeyboardButton(text=tr("🔗 رفتن به صفحه‌ی پرداخت"), url=result["payment_url"])],
                 [InlineKeyboardButton(text=tr("🔄 بررسی وضعیت پرداخت"), callback_data=f"check_noapay:{invoice_row['id']}")],
             ]),
@@ -4074,7 +4084,7 @@ def create_user_router(db, is_main_bot: bool = True, bot_manager=None) -> Router
         await call.message.answer(
             f"{tr('💠 فاکتور پرداخت')} «{gw_row['name']}» {tr('ساخته شد. روی دکمه‌ی زیر بزن و پرداخت رو تکمیل کن.')}\n"
             "به‌محض تایید پرداخت توسط درگاه، کانفیگ شما به‌صورت خودکار ساخته می‌شود.",
-            reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
+            reply_markup=kb.with_home([[
                 InlineKeyboardButton(text=tr("🔗 رفتن به صفحه‌ی پرداخت"), url=result["invoice_url"]),
             ]]),
         )
@@ -7066,7 +7076,7 @@ def create_user_router(db, is_main_bot: bool = True, bot_manager=None) -> Router
             return
         await call.message.answer(
             db.get_text('handlers_user.auto_d456f435', '🪙 فاکتور پرداخت ساخته شد. روی دکمه\u200cی زیر بزن، ارز و مبلغ رو انتخاب کن و پرداخت رو تکمیل کن.\n⏳ اعتبار این فاکتور فقط ۸۰ دقیقه است.\nبه\u200cمحض تایید تراکنش روی بلاک\u200cچین، سرویس شما به\u200cصورت خودکار تمدید می\u200cشود.'),
-            reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
+            reply_markup=kb.with_home([[
                 InlineKeyboardButton(text=tr("🔗 رفتن به صفحه‌ی پرداخت"), url=result["invoice_url"]),
             ]]),
         )
@@ -7095,7 +7105,7 @@ def create_user_router(db, is_main_bot: bool = True, bot_manager=None) -> Router
         invoice_row = (await asyncio.to_thread(db.get_abangateway_invoice_by_invoice_id, result["invoice_id"]))
         await call.message.answer(
             db.get_text('handlers_user.auto_c5283e58', '💳 فاکتور پرداخت ساخته شد. روی دکمه\u200cی زیر بزن و پرداخت رو تکمیل کن.\nمعمولاً به\u200cمحض واریز، سرویس خودکار تمدید می\u200cشود؛ اگر چند دقیقه طول کشید، دکمه\u200cی «بررسی وضعیت پرداخت» را بزن.'),
-            reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+            reply_markup=kb.with_home([
                 [InlineKeyboardButton(text=tr("🔗 رفتن به صفحه‌ی پرداخت"), url=result["payment_url"])],
                 [InlineKeyboardButton(text=tr("🔄 بررسی وضعیت پرداخت"), callback_data=f"check_aban:{invoice_row['id']}")],
             ]),
@@ -7125,7 +7135,7 @@ def create_user_router(db, is_main_bot: bool = True, bot_manager=None) -> Router
         invoice_row = (await asyncio.to_thread(db.get_blupal_invoice_by_invoice_id, result["invoice_id"]))
         await call.message.answer(
             db.get_text('handlers_user.auto_c5283e58', '💳 فاکتور پرداخت ساخته شد. روی دکمه\u200cی زیر بزن و پرداخت رو تکمیل کن.\nمعمولاً به\u200cمحض واریز، سرویس خودکار تمدید می\u200cشود؛ اگر چند دقیقه طول کشید، دکمه\u200cی «بررسی وضعیت پرداخت» را بزن.'),
-            reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+            reply_markup=kb.with_home([
                 [InlineKeyboardButton(text=tr("🔗 رفتن به صفحه‌ی پرداخت"), url=result["payment_url"])],
                 [InlineKeyboardButton(text=tr("🔄 بررسی وضعیت پرداخت"), callback_data=f"check_blupal:{invoice_row['id']}")],
             ]),
@@ -7155,7 +7165,7 @@ def create_user_router(db, is_main_bot: bool = True, bot_manager=None) -> Router
         invoice_row = (await asyncio.to_thread(db.get_noapay_invoice_by_token, result["invoice_token"]))
         await call.message.answer(
             db.get_text('handlers_user.auto_3090acc2', '⭐ فاکتور پرداخت (NoapayBot) ساخته شد. روی دکمه\u200cی زیر بزن و پرداخت رو تکمیل کن.\nمعمولاً به\u200cمحض واریز، سرویس خودکار تمدید می\u200cشود؛ اگر چند دقیقه طول کشید، دکمه\u200cی «بررسی وضعیت پرداخت» را بزن.'),
-            reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+            reply_markup=kb.with_home([
                 [InlineKeyboardButton(text=tr("🔗 رفتن به صفحه‌ی پرداخت"), url=result["payment_url"])],
                 [InlineKeyboardButton(text=tr("🔄 بررسی وضعیت پرداخت"), callback_data=f"check_noapay:{invoice_row['id']}")],
             ]),
@@ -7806,7 +7816,7 @@ def create_user_router(db, is_main_bot: bool = True, bot_manager=None) -> Router
             return
         await call.message.answer(
             db.get_text('handlers_user.auto_18b31b92', '🪙 فاکتور پرداخت ساخته شد. روی دکمه\u200cی زیر بزن، ارز و مبلغ رو انتخاب کن و پرداخت رو تکمیل کن.\n⏳ اعتبار این فاکتور فقط ۸۰ دقیقه است.\nبه\u200cمحض تایید تراکنش روی بلاک\u200cچین، کیف پول شما به\u200cصورت خودکار شارژ می\u200cشود.'),
-            reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
+            reply_markup=kb.with_home([[
                 InlineKeyboardButton(text=tr("🔗 رفتن به صفحه‌ی پرداخت"), url=result["invoice_url"]),
             ]]),
         )
@@ -7836,7 +7846,7 @@ def create_user_router(db, is_main_bot: bool = True, bot_manager=None) -> Router
         invoice_row = (await asyncio.to_thread(db.get_abangateway_invoice_by_invoice_id, result["invoice_id"]))
         await call.message.answer(
             db.get_text('handlers_user.auto_463bed92', '💳 فاکتور پرداخت ساخته شد. روی دکمه\u200cی زیر بزن و پرداخت رو تکمیل کن.\nمعمولاً به\u200cمحض واریز، کیف پول خودکار شارژ می\u200cشود؛ اگر چند دقیقه طول کشید، دکمه\u200cی «بررسی وضعیت پرداخت» را بزن.'),
-            reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+            reply_markup=kb.with_home([
                 [InlineKeyboardButton(text=tr("🔗 رفتن به صفحه‌ی پرداخت"), url=result["payment_url"])],
                 [InlineKeyboardButton(text=tr("🔄 بررسی وضعیت پرداخت"), callback_data=f"check_aban:{invoice_row['id']}")],
             ]),
@@ -7867,7 +7877,7 @@ def create_user_router(db, is_main_bot: bool = True, bot_manager=None) -> Router
         invoice_row = (await asyncio.to_thread(db.get_blupal_invoice_by_invoice_id, result["invoice_id"]))
         await call.message.answer(
             db.get_text('handlers_user.auto_463bed92', '💳 فاکتور پرداخت ساخته شد. روی دکمه\u200cی زیر بزن و پرداخت رو تکمیل کن.\nمعمولاً به\u200cمحض واریز، کیف پول خودکار شارژ می\u200cشود؛ اگر چند دقیقه طول کشید، دکمه\u200cی «بررسی وضعیت پرداخت» را بزن.'),
-            reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+            reply_markup=kb.with_home([
                 [InlineKeyboardButton(text=tr("🔗 رفتن به صفحه‌ی پرداخت"), url=result["payment_url"])],
                 [InlineKeyboardButton(text=tr("🔄 بررسی وضعیت پرداخت"), callback_data=f"check_blupal:{invoice_row['id']}")],
             ]),
@@ -7898,7 +7908,7 @@ def create_user_router(db, is_main_bot: bool = True, bot_manager=None) -> Router
         invoice_row = (await asyncio.to_thread(db.get_noapay_invoice_by_token, result["invoice_token"]))
         await call.message.answer(
             db.get_text('handlers_user.auto_205c37e7', '⭐ فاکتور پرداخت (NoapayBot) ساخته شد. روی دکمه\u200cی زیر بزن و پرداخت رو تکمیل کن.\nمعمولاً به\u200cمحض واریز، کیف پول خودکار شارژ می\u200cشود؛ اگر چند دقیقه طول کشید، دکمه\u200cی «بررسی وضعیت پرداخت» را بزن.'),
-            reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+            reply_markup=kb.with_home([
                 [InlineKeyboardButton(text=tr("🔗 رفتن به صفحه‌ی پرداخت"), url=result["payment_url"])],
                 [InlineKeyboardButton(text=tr("🔄 بررسی وضعیت پرداخت"), callback_data=f"check_noapay:{invoice_row['id']}")],
             ]),
@@ -8672,16 +8682,16 @@ def create_user_router(db, is_main_bot: bool = True, bot_manager=None) -> Router
                     "بعد از واریز، پرداخت به‌صورت خودکار بررسی می‌شود."), parse_mode="Markdown")
             elif method == "abangateway":
                 inv = await abangateway_payment.create_invoice_for(db, tenant_id, call.from_user.id, "reseller_request", req["id"], amount, label)
-                await call.message.answer(db.get_text('handlers_user.auto_e2a9ed99', '💳 فاکتور آبان\u200cگیت\u200cوی ساخته شد.'), reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=tr("🔗 پرداخت"), url=inv["payment_url"])]]))
+                await call.message.answer(db.get_text('handlers_user.auto_e2a9ed99', '💳 فاکتور آبان\u200cگیت\u200cوی ساخته شد.'), reply_markup=kb.with_home([[InlineKeyboardButton(text=tr("🔗 پرداخت"), url=inv["payment_url"])]]))
             elif method == "blupal":
                 inv = await blupal_payment.create_invoice_for(db, tenant_id, call.from_user.id, "reseller_request", req["id"], amount, label)
-                await call.message.answer(db.get_text('handlers_user.auto_135a2053', '💳 فاکتور بلوپال ساخته شد.'), reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=tr("🔗 پرداخت"), url=inv["payment_url"])]]))
+                await call.message.answer(db.get_text('handlers_user.auto_135a2053', '💳 فاکتور بلوپال ساخته شد.'), reply_markup=kb.with_home([[InlineKeyboardButton(text=tr("🔗 پرداخت"), url=inv["payment_url"])]]))
             elif method == "noapay":
                 inv = await noapay_payment.create_invoice_for(db, tenant_id, call.from_user.id, "reseller_request", req["id"], amount, label)
-                await call.message.answer(db.get_text('handlers_user.auto_89c1ac87', '⭐ فاکتور NoapayBot ساخته شد.'), reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=tr("🔗 پرداخت"), url=inv["payment_url"])]]))
+                await call.message.answer(db.get_text('handlers_user.auto_89c1ac87', '⭐ فاکتور NoapayBot ساخته شد.'), reply_markup=kb.with_home([[InlineKeyboardButton(text=tr("🔗 پرداخت"), url=inv["payment_url"])]]))
             elif method == "crypto":
                 inv = await crypto_payment.create_invoice_for(db, tenant_id, call.from_user.id, "reseller_request", req["id"], amount, label)
-                await call.message.answer(db.get_text('handlers_user.auto_96a35ab8', '🪙 فاکتور کریپتو ساخته شد.'), reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=tr("🔗 پرداخت"), url=inv["invoice_url"])]]))
+                await call.message.answer(db.get_text('handlers_user.auto_96a35ab8', '🪙 فاکتور کریپتو ساخته شد.'), reply_markup=kb.with_home([[InlineKeyboardButton(text=tr("🔗 پرداخت"), url=inv["invoice_url"])]]))
             elif method.startswith("custom:"):
                 key = method.split(":", 1)[1]
                 if custom_gateway_payment.gateway_requires_phone(db, key):
@@ -8690,7 +8700,7 @@ def create_user_router(db, is_main_bot: bool = True, bot_manager=None) -> Router
                     await call.message.answer(db.get_text('handlers_user.auto_355c0932', '📱 این درگاه برای ساخت فاکتور شماره موبایل می\u200cخواهد. شماره موبایل را ارسال کنید:'))
                     return
                 inv = await custom_gateway_payment.create_invoice_for(db, tenant_id, call.from_user.id, key, "reseller_request", req["id"], amount, label)
-                await call.message.answer(db.get_text('handlers_user.auto_8815c25a', '💠 فاکتور درگاه سفارشی ساخته شد.'), reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=tr("🔗 پرداخت"), url=inv["invoice_url"])]]))
+                await call.message.answer(db.get_text('handlers_user.auto_8815c25a', '💠 فاکتور درگاه سفارشی ساخته شد.'), reply_markup=kb.with_home([[InlineKeyboardButton(text=tr("🔗 پرداخت"), url=inv["invoice_url"])]]))
             elif method in extra_gateway_registry.GATEWAYS:
                 inv = await extra_gateway_payment.create_invoice_for(db, tenant_id, call.from_user.id, method, "reseller_request", req["id"], amount, label)
                 await extra_gateway_user.present_invoice(call.message, bot, method, inv, "reseller_request", label, amount)
@@ -8720,7 +8730,7 @@ def create_user_router(db, is_main_bot: bool = True, bot_manager=None) -> Router
             label = f"هزینه نمایندگی #{req['id']}"
             inv = await custom_gateway_payment.create_invoice_for(db, tenant_id, message.from_user.id, key, "reseller_request", req["id"], int(req["price_toman"]), label, customer_phone=phone)
             await state.clear()
-            await message.answer(db.get_text('handlers_user.auto_8815c25a', '💠 فاکتور درگاه سفارشی ساخته شد.'), reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=tr("🔗 پرداخت"), url=inv["invoice_url"])]]))
+            await message.answer(db.get_text('handlers_user.auto_8815c25a', '💠 فاکتور درگاه سفارشی ساخته شد.'), reply_markup=kb.with_home([[InlineKeyboardButton(text=tr("🔗 پرداخت"), url=inv["invoice_url"])]]))
         except Exception as e:
             logging.getLogger("handlers_user").exception("reseller custom gateway phone invoice failed")
             await message.answer(str(e)[:180])

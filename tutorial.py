@@ -21,6 +21,15 @@ _CAPTION_LIMIT = 1000
 _TEXT_LIMIT = 4000
 
 
+async def _send_nav(bot, chat_id: int, db) -> None:
+    import keyboards as kb
+    try:
+        general = await asyncio.to_thread(db.get_tutorials_for_target, tutorial_hub.GENERAL)
+        await bot.send_message(chat_id, kb.tr("✅ پایان آموزش"), reply_markup=kb.tutorial_nav_kb(bool(general)))
+    except Exception:
+        _log.exception("ارسال دکمه‌های بازگشت آموزش برای chat_id=%s ناموفق بود.", chat_id)
+
+
 async def send_device_steps(bot, chat_id: int, db, device_id: int) -> bool:
     """مراحل یک آموزش را با عنوانش به‌ترتیب برای کاربر می‌فرستد.
     اگر آموزش مرحله‌ای نداشته باشد False برمی‌گرداند."""
@@ -87,6 +96,7 @@ async def send_device_steps(bot, chat_id: int, db, device_id: int) -> bool:
         except Exception:
             _log.exception("ارسال مرحله #%s آموزش #%s ناموفق بود.", s["id"], device_id)
     await flush_pending(with_header=bool(pending) and pending[0][0] == 0)
+    await _send_nav(bot, chat_id, db)
     return True
 
 

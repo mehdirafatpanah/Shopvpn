@@ -1149,6 +1149,9 @@ _PHRASE_TRANSLATIONS.update({
     "📦 سرویس‌ها و سفارش‌های من": "📦 My services & orders",
     "👛 کیف پول من": "👛 My wallet",
     "⬅️ بازگشت به منوی اصلی": "⬅️ Back to main menu",
+    "🏠 بازگشت به منوی اصلی": "🏠 Back to main menu",
+    "📚 بازگشت به لیست آموزش‌ها": "📚 Back to tutorials",
+    "✅ پایان آموزش": "✅ End of tutorial",
     "⬅️ حساب کاربری": "⬅️ My account",
 })
 _DYNAMIC_PHRASES.extend([
