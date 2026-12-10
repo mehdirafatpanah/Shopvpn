@@ -652,7 +652,7 @@ def create_admin_router(db, is_main_bot: bool = True, bot_manager=None) -> Route
         return (
             "توضیحات این دسته/زیردسته را ارسال کنید.\n\n"
             "• فقط متن بفرستید ← متن توضیحات عوض می‌شود (رسانه‌ی قبلی می‌ماند).\n"
-            "• عکس، ویدیو، ویس، موزیک، گیف یا فایل بفرستید (می‌توانید آلبوم هم بفرستید) ← "
+            "• عکس، ویدیو، ویس، موزیک، گیف، استیکر یا فایل بفرستید (می‌توانید آلبوم هم بفرستید) ← "
             "رسانه عوض می‌شود و اگر کپشن بنویسید همان کپشن، متن توضیحات می‌شود.\n"
             "• برای پاک‌کردن همه‌چیز یک خط تیره (-) بفرستید.\n\n"
             f"📝 متن فعلی: {current or 'ثبت نشده'}\n"
@@ -713,7 +713,7 @@ def create_admin_router(db, is_main_bot: bool = True, bot_manager=None) -> Route
             return
         items, caption = category_media.from_messages(messages)
         if not items and not caption:
-            return await message.answer("⚠️ این نوع پیام پشتیبانی نمی‌شود. متن، عکس، ویدیو، ویس، موزیک، گیف یا فایل بفرستید.")
+            return await message.answer("⚠️ این نوع پیام پشتیبانی نمی‌شود. متن، عکس، ویدیو، ویس، موزیک، گیف، استیکر یا فایل بفرستید.")
         if len(caption) > 2000:
             return await message.answer("⚠️ توضیحات باید حداکثر ۲۰۰۰ کاراکتر باشد.")
         try:

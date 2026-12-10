@@ -19,8 +19,9 @@ _ALBUM_TYPES = ("photo", "video", "document", "audio")
 _ALBUM_GROUP = {"photo": "visual", "video": "visual", "document": "document", "audio": "audio"}
 TYPE_LABELS = {
     "photo": "🖼 عکس", "video": "🎬 ویدیو", "animation": "🎞 گیف", "voice": "🎙 ویس",
-    "audio": "🎵 موزیک", "document": "📎 فایل", "video_note": "⏺ ویدیو‌مسیج",
+    "audio": "🎵 موزیک", "document": "📎 فایل", "video_note": "⏺ ویدیو‌مسیج", "sticker": "😀 استیکر",
 }
+_NO_CAPTION_TYPES = ("video_note", "sticker")
 
 
 def parse(raw) -> list:
@@ -47,7 +48,7 @@ def item_from_message(message):
     """از یک پیام تلگرام، آیتم رسانه (یا None اگر رسانه ندارد) را درمی‌آورد."""
     if getattr(message, "photo", None):
         return {"type": "photo", "file_id": message.photo[-1].file_id}
-    for kind in ("video", "animation", "voice", "audio", "video_note", "document"):
+    for kind in ("video", "animation", "voice", "audio", "video_note", "sticker", "document"):
         obj = getattr(message, kind, None)
         if obj is not None:
             return {"type": kind, "file_id": obj.file_id}
@@ -93,6 +94,8 @@ async def _send_one(bot, chat_id, item, caption, parse_mode_kw):
         return await bot.send_audio(chat_id, fid, **cap)
     if kind == "video_note":
         return await bot.send_video_note(chat_id, fid)
+    if kind == "sticker":
+        return await bot.send_sticker(chat_id, fid)
     return await bot.send_document(chat_id, fid, **cap)
 
 
@@ -148,7 +151,7 @@ async def send_media(bot, chat_id: int, items, caption: str = "") -> tuple:
                     return await _send_one(bot, chat_id, it, cap_text, pm)
                 msg = await attempt(send_single, cap_here)
                 sent_ids.append(msg.message_id)
-            if first and cap_here and it["type"] != "video_note":
+            if first and cap_here and it["type"] not in _NO_CAPTION_TYPES:
                 caption_sent = True
         except Exception:
             logger.exception("ارسال رسانه‌ی توضیحات دسته ناموفق بود (type=%s)", it["type"])
