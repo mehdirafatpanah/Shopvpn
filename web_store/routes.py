@@ -351,7 +351,7 @@ def _web_services(db: Database, tg_id: int) -> list:
             "link": ds.display_link(db, c["id"], c["subscription_url"]), "expires_at": c["expires_at"],
             "is_test": is_test,
             "enabled": (c["enabled"] if "enabled" in c.keys() else 1) == 1,
-            "can_renew": not is_test,
+            "can_renew": not is_test and not db.custom_config_renew_blocked(c),
         })
     for o in db.get_user_orders(tg_id):
         if o["status"] != "approved" or o["is_renewal"] or o["is_custom_config"] or o["id"] in panel_order_ids:
