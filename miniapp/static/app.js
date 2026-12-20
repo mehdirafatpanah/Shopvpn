@@ -2661,10 +2661,6 @@ async function renderStore() {
   content.innerHTML = skeleton(4);
   try {
     const categories = await api("/api/catalog");
-    if (categories.length === 0) {
-      content.innerHTML = `<div class="state-msg"><span class="ic">◌</span>در حال حاضر محصولی موجود نیست.</div>`;
-      return;
-    }
     window._storeProducts = {};
     categories.forEach((c) => c.products.forEach((p) => { window._storeProducts[p.id] = p; }));
     window._storeCategories = categories;
@@ -2731,6 +2727,7 @@ async function renderStore() {
           <button class="btn small" ${(!p.is_auto_provision && p.stock <= 0) ? "disabled" : ""} onclick="openProductPurchase(${p.id})">${(!p.is_auto_provision && p.stock <= 0) ? "ناموجود" : "خرید"}</button></div>`).join("")}
       </div>` : ""}
       ${selected && !visibleCategories.length && !products.length ? `<div class="state-msg">در این دسته محصولی ثبت نشده است.</div>` : ""}
+      ${!selected && !visibleCategories.length && !products.length && !buyGuideRow && !customConfigRow && !paygRow ? `<div class="state-msg"><span class="ic">◌</span>در حال حاضر محصولی موجود نیست.</div>` : ""}
     `;
 
     hydrateCategoryImages(content);
@@ -7611,16 +7608,28 @@ async function renderAdminSalesSection() {
           <span>گردونه شانس فعال باشد</span>
           <label class="switch"><input type="checkbox" id="wheel-enabled" ${wheel.enabled ? "checked" : ""} /><span class="switch-slider"></span></label>
         </div>
-        <label class="field-label">احتمال برد در هر چرخش (درصد از ۰ تا ۱۰۰)</label>
-        <input class="input" id="wheel-win-percent" type="number" placeholder="مثال: 30" value="${wheel.win_percent}" style="margin-bottom:10px" />
-        <label class="field-label">لیست درصد جوایز، با کاما جدا شود</label>
-        <input class="input" id="wheel-prizes" type="text" placeholder="مثال: 10,20,30,50" value="${wheel.prizes.join(",")}" style="margin-bottom:10px" />
         <label class="field-label">مدت اعتبار کد جایزه پس از برد (ساعت)</label>
         <input class="input" id="wheel-expiry" type="number" placeholder="مثال: 24" value="${wheel.expiry_hours}" style="margin-bottom:10px" />
         <label class="field-label">حداقل فاصله‌ی زمانی بین دو چرخش هر کاربر (ساعت)</label>
         <input class="input" id="wheel-cooldown" type="number" placeholder="مثال: 24" value="${wheel.cooldown_hours}" style="margin-bottom:4px" />
         <div class="field-error" id="wheel-error"></div>
         <button class="btn" id="wheel-save" style="margin-top:8px">💾 ذخیره</button>
+        <div class="eyebrow">🎁 جوایز گردونه</div>
+        <p class="hint-text" id="wheel-total"></p>
+        <div id="wheel-prizes-box"></div>
+        <div class="field-error" id="wheel-prize-error"></div>
+        <label class="field-label">افزودن جایزه</label>
+        <select class="input" id="wp-kind" style="margin-bottom:8px"><option value="discount">🎟 کد تخفیف</option><option value="config">🛰 کانفیگ هدیه</option></select>
+        <div id="wp-discount-box"><input class="input" id="wp-percent" type="number" placeholder="درصد تخفیف (۱ تا ۱۰۰)" style="margin-bottom:8px" /></div>
+        <div id="wp-config-box" style="display:none">
+          <input class="input" id="wp-title" type="text" placeholder="نام جایزه" style="margin-bottom:8px" />
+          <input class="input" id="wp-prefix" type="text" placeholder="پیشوند نام کاربری (انگلیسی)" value="gift" style="margin-bottom:8px;direction:ltr" />
+          <select class="input" id="wp-panel" style="margin-bottom:8px">${(wheel.panels || []).map((x) => `<option value="${x.id}">${escHtml(x.name)}</option>`).join("")}</select>
+          <input class="input" id="wp-volume" type="number" placeholder="حجم (مگابایت؛ ۱ گیگ = 1024)" style="margin-bottom:8px" />
+          <input class="input" id="wp-hours" type="number" placeholder="مدت (ساعت؛ ۱ روز = 24)" style="margin-bottom:8px" />
+        </div>
+        <input class="input" id="wp-chance" type="number" step="0.01" placeholder="درصد شانس در هر چرخش (مثلاً 5 یا 2.5)" style="margin-bottom:8px" />
+        <button class="btn" id="wp-add">➕ افزودن جایزه</button>
       </div>
 
       <div class="card">
@@ -7835,30 +7844,80 @@ async function renderAdminSalesSection() {
     document.getElementById("wheel-save").onclick = async () => {
       const errBox = document.getElementById("wheel-error");
       errBox.textContent = "";
-      const winRaw = document.getElementById("wheel-win-percent").value.trim();
-      const prizesRaw = document.getElementById("wheel-prizes").value.trim();
       const expiryRaw = document.getElementById("wheel-expiry").value.trim();
       const cooldownRaw = document.getElementById("wheel-cooldown").value.trim();
-      if (!winRaw || !prizesRaw || !expiryRaw || !cooldownRaw) { errBox.textContent = "همه‌ی کادرها باید پر شوند."; return; }
-      const winPercent = Number(winRaw);
-      const prizes = prizesRaw.split(",").map((p) => Number(p.trim())).filter((p) => p > 0);
+      if (!expiryRaw || !cooldownRaw) { errBox.textContent = "همه‌ی کادرها باید پر شوند."; return; }
       const expiry = Number(expiryRaw);
       const cooldown = Number(cooldownRaw);
-      if (isNaN(winPercent) || winPercent < 0 || winPercent > 100) { errBox.textContent = "احتمال برد باید عددی بین ۰ تا ۱۰۰ باشد."; return; }
-      if (prizes.length === 0) { errBox.textContent = "حداقل یک جایزه‌ی معتبر وارد کن."; return; }
       if (isNaN(expiry) || expiry <= 0) { errBox.textContent = "اعتبار کد جایزه باید عددی بزرگ‌تر از صفر باشد."; return; }
       if (isNaN(cooldown) || cooldown <= 0) { errBox.textContent = "فاصله‌ی بین چرخش‌ها باید عددی بزرگ‌تر از صفر باشد."; return; }
       try {
         await api("/api/admin/settings/wheel", {
           method: "POST",
-          body: JSON.stringify({
-            enabled: document.getElementById("wheel-enabled").checked,
-            win_percent: winPercent, prizes, expiry_hours: expiry, cooldown_hours: cooldown,
-          }),
+          body: JSON.stringify({ enabled: document.getElementById("wheel-enabled").checked, expiry_hours: expiry, cooldown_hours: cooldown }),
         });
         tg.HapticFeedback.notificationOccurred("success");
         notify("تنظیمات گردونه شانس ذخیره شد.");
       } catch (e) { errBox.textContent = e.message; }
+    };
+
+    // جوایز گردونه: همان جدول wheel_prizes که ربات می‌خواند؛ بعد از هر تغییر دوباره از سرور خوانده می‌شود.
+    const wpErr = document.getElementById("wheel-prize-error");
+    const wpVol = (mb) => (mb >= 1024 ? `${(mb / 1024).toFixed(2).replace(/\.?0+$/, "")} گیگ` : `${mb} مگابایت`);
+    const wpDur = (h) => (h >= 24 && h % 24 === 0 ? `${h / 24} روز` : `${h} ساعت`);
+    function renderWheelPrizes(w) {
+      document.getElementById("wheel-total").textContent = `مجموع شانس جوایز فعال: ${w.chance_total}٪ (باقی‌مانده = باخت)`;
+      const box = document.getElementById("wheel-prizes-box");
+      if (!w.prizes.length) { box.innerHTML = '<p class="hint-text">هنوز جایزه‌ای تعریف نشده.</p>'; return; }
+      box.innerHTML = w.prizes.map((p) => `
+        <div class="card" style="margin-bottom:8px">
+          <div><b>${p.is_active ? "🟢" : "🔴"} ${p.kind === "config" ? "🛰 " + escHtml(p.title) : "🎟 کد تخفیف " + p.discount_percent + "٪"}</b></div>
+          ${p.kind === "config" ? `<p class="hint-text">${wpVol(p.volume_mb)} / ${wpDur(p.duration_hours)} · پنل: ${escHtml(p.panel_name || "—")} · پیشوند: ${escHtml(p.name_prefix || "")}</p>` : ""}
+          <input class="input" type="number" step="0.01" value="${p.chance}" data-wp-chance="${p.id}" style="margin:6px 0" />
+          <div style="display:flex;gap:6px;flex-wrap:wrap">
+            <button class="btn btn-sm" data-wp-save="${p.id}">💾 شانس</button>
+            <button class="btn btn-sm" data-wp-toggle="${p.id}">${p.is_active ? "غیرفعال" : "فعال"}</button>
+            <button class="btn btn-sm" data-wp-del="${p.id}">🗑 حذف</button>
+          </div>
+        </div>`).join("");
+      const run = async (fn) => {
+        wpErr.textContent = "";
+        try { await fn(); } catch (e) { wpErr.textContent = e.message; }
+        renderWheelPrizes(await api("/api/admin/settings/wheel"));
+      };
+      box.querySelectorAll("[data-wp-save]").forEach((bt) => (bt.onclick = () => run(() => api(`/api/admin/settings/wheel/prizes/${bt.dataset.wpSave}`, {
+        method: "PUT", body: JSON.stringify({ chance: Number(box.querySelector(`[data-wp-chance="${bt.dataset.wpSave}"]`).value) }) }))));
+      box.querySelectorAll("[data-wp-toggle]").forEach((bt) => (bt.onclick = () => {
+        const pr = w.prizes.find((x) => x.id === Number(bt.dataset.wpToggle));
+        return run(() => api(`/api/admin/settings/wheel/prizes/${pr.id}`, { method: "PUT", body: JSON.stringify({ is_active: !pr.is_active }) }));
+      }));
+      box.querySelectorAll("[data-wp-del]").forEach((bt) => (bt.onclick = () => {
+        if (!confirm("این جایزه حذف شود؟")) return;
+        return run(() => api(`/api/admin/settings/wheel/prizes/${bt.dataset.wpDel}`, { method: "DELETE" }));
+      }));
+    }
+    renderWheelPrizes(wheel);
+    const wpKind = document.getElementById("wp-kind");
+    wpKind.onchange = () => {
+      document.getElementById("wp-discount-box").style.display = wpKind.value === "discount" ? "" : "none";
+      document.getElementById("wp-config-box").style.display = wpKind.value === "config" ? "" : "none";
+    };
+    document.getElementById("wp-add").onclick = async () => {
+      wpErr.textContent = "";
+      const chance = Number(document.getElementById("wp-chance").value);
+      const payload = wpKind.value === "discount"
+        ? { kind: "discount", chance, discount_percent: Number(document.getElementById("wp-percent").value) || 0 }
+        : { kind: "config", chance, title: document.getElementById("wp-title").value.trim(),
+            name_prefix: document.getElementById("wp-prefix").value.trim(),
+            panel_server_id: Number(document.getElementById("wp-panel").value) || 0,
+            volume_mb: Number(document.getElementById("wp-volume").value) || 0,
+            duration_hours: Number(document.getElementById("wp-hours").value) || 0 };
+      try {
+        await api("/api/admin/settings/wheel/prizes", { method: "POST", body: JSON.stringify(payload) });
+        tg.HapticFeedback.notificationOccurred("success");
+        notify("جایزه ساخته شد.");
+        renderWheelPrizes(await api("/api/admin/settings/wheel"));
+      } catch (e) { wpErr.textContent = e.message; }
     };
 
     document.getElementById("ren-save").onclick = async () => {

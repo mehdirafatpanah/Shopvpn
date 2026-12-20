@@ -427,7 +427,7 @@ main::-webkit-scrollbar-thumb { background: var(--glass-brd); border-radius: 4px
   cursor: pointer; white-space: nowrap;
   transition: background .15s ease, color .15s ease;
 }
-.chip.active { background: linear-gradient(135deg, var(--pink), var(--violet)); color: #160a2e; border-color: transparent; font-weight: 700; }
+.chip.active { background: linear-gradient(135deg, var(--pink), var(--violet)); color: #f4f2ff; border-color: transparent; font-weight: 700; }
 
 /* ===================================================================
    Buttons
@@ -438,7 +438,7 @@ main::-webkit-scrollbar-thumb { background: var(--glass-brd); border-radius: 4px
   border: none;
   background: linear-gradient(120deg, var(--pink), var(--violet) 60%, var(--cyan));
   box-shadow: 0 8px 26px -8px rgba(255, 47, 146, 0.55);
-  color: #160a2e;
+  color: #ffffff;
   font-family: var(--font-body);
   font-size: 14px; font-weight: 700;
   margin-top: 8px; cursor: pointer;
@@ -1088,7 +1088,7 @@ html[data-theme="clean-light"] .stat-row b {
 }
 
 html[data-theme="clean-light"] .btn {
-  color: #0d2b12;
+  color: #ffffff;
   box-shadow: 0 6px 16px -6px rgba(47, 158, 87, 0.45);
 }
 html[data-theme="clean-light"] .btn.outline {
