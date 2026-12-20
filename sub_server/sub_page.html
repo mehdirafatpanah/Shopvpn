@@ -58,6 +58,9 @@ header{display:flex;align-items:center;justify-content:space-between;padding:6px
 .go p{margin:0 0 14px;color:var(--mute);font-size:13px}
 .cta{display:block;text-align:center;text-decoration:none;background:var(--ink);color:var(--inv);border-radius:16px;padding:14px;font-weight:800;font-size:16px;border:0;width:100%}
 .cta:active{transform:scale(.98)}
+.cbtn{display:block;text-align:center;text-decoration:none;color:var(--ink);border:1px solid var(--ink);border-radius:16px;padding:14px;font-weight:800;font-size:16px;word-break:break-word}
+.cbtn:active{transform:scale(.98)}
+#cbtnsec{margin-bottom:20px}
 .steps{display:flex;gap:6px;margin:14px 0;padding:0;list-style:none;counter-reset:s;font-size:12.5px;color:var(--mute)}
 .steps li{flex:1;counter-increment:s;border-top:2px solid var(--line);padding-top:6px}
 .steps li::before{content:counter(s,persian)" ";color:var(--ink);font-weight:800}
@@ -160,6 +163,7 @@ header,#notes{grid-column:1/-1}
 :root{--accent:#6366F1;--accent2:#06B6D4;--rc:16px}
 /* ظاهر مشترک: رنگ اصلی روی دکمه‌ها و پنل مصرف */
 .cta{background:var(--accent)!important;border-color:var(--accent)!important;color:#fff!important;border-radius:max(calc(var(--rc) - 6px),3px)}
+.cbtn{border-color:var(--accent)!important;color:var(--accent)!important;border-radius:max(calc(var(--rc) - 6px),3px)}
 .sm.k{background:var(--accent)!important;border-color:var(--accent)!important;color:#fff!important}
 .badge{border-color:var(--accent);color:var(--accent)}
 .ap.rec{border-color:var(--accent)}
@@ -333,6 +337,8 @@ html:root[data-style="cyberpunk"]{--rc:8px;--bg:#06060d;--ink:#e6fbff;--mute:#7f
   <div id="apps"></div>
 </section>
 
+<section class="sec" id="cbtnsec" hidden><a class="cbtn" id="cbtn" href="#" target="_blank" rel="noopener noreferrer"></a></section>
+
 <footer id="foot" hidden><p id="ftext" hidden></p><a href="#" id="support" rel="noopener" hidden>پشتیبانی</a></footer>
 </div>
 </main>
@@ -453,7 +459,7 @@ const deep=a=>{
 };
 const mineApps=D.apps[mine]||[];
 const mainCfg=D.main||{};
-const mainApp=(mainCfg.apps||{})[mine]||null;
+const mainApp=mainCfg.show===false?null:((mainCfg.apps||{})[mine]||null);
 const first=mainApp||mineApps.find(a=>a.add)||mineApps[0];
 function renderMain(show,title,app){
   const box=$('#mainapp');
@@ -589,6 +595,9 @@ if(D.show.faq&&D.faq.length){
   $('#faq').innerHTML=D.faq.map(f=>`<details><summary><span>${esc(f[0])}</span></summary><p class="faqp">${esc(f[1])}</p></details>`).join('');
 }
 
+/* دکمه‌ی دلخواه ادمین */
+if(D.btn&&D.btn.u&&D.btn.t){$('#cbtn').textContent=D.btn.t;$('#cbtn').href=D.btn.u;$('#cbtnsec').hidden=false}
+
 /* پایین صفحه */
 if(D.footer){$('#ftext').textContent=D.footer;$('#ftext').hidden=false}
 if(D.support){$('#support').href=D.support;$('#support').hidden=false}
@@ -612,7 +621,7 @@ if(previewMode){
     applyVisualStyle(b);
     const notes=$('#notes'); notes.innerHTML=b.notice?`<div class="note"><span>🔔</span><span>${esc(b.notice)}</span></div>`:'';
     if(b.main){
-      let pa=(mainCfg.apps||{})[mine]||null;
+      let pa=mainCfg.show===false?null:((mainCfg.apps||{})[mine]||null);
       String(b.main.raw||'').split('\n').forEach(ln=>{
         const f=ln.split('|').map(x=>x.trim());
         if(f.length>=5&&f[0].toLowerCase()===mine&&f[1]){pa={n:f[1],d:f[2],add:f[3]==='-'?'':f[3],dl:f[4]==='-'?'':f[4],fmt:pa&&pa.n===f[1]?pa.fmt:undefined}}
@@ -627,6 +636,10 @@ if(previewMode){
     $('#subqr').hidden=!show.qr;
     document.querySelectorAll('[data-q]').forEach(el=>el.hidden=!show.qr);
     if(show.qr) $('#subqr').onclick=()=>showQR(D.sub,'لینک اشتراک');
+    const cb=b.btn||{};
+    const cbOk=!!(cb.t&&/^(https?|tg):\/\/\S+$/i.test(cb.u||''));
+    $('#cbtnsec').hidden=!cbOk;
+    if(cbOk){$('#cbtn').textContent=cb.t;$('#cbtn').href=cb.u}
     const support=b.support||'';
     $('#support').hidden=!support; if(support) $('#support').href=support;
     const footer=b.footer||'';
@@ -634,7 +647,7 @@ if(previewMode){
     $('#foot').hidden=!(support||footer);
   };
   window.addEventListener('message',ev=>{if(!ev.data||ev.data.type!=='shopvpn-sub-page-preview')return;applyPreview(ev.data.payload||{})});
-  applyPreview({brand:D.brand,logo:D.logo,notice:D.notice,support:D.support,footer:D.footer,theme:D.theme,show:D.show,style:D.style,accent:D.accent,secondary:D.secondary,cardStyle:D.cardStyle,density:D.density});
+  applyPreview({brand:D.brand,logo:D.logo,notice:D.notice,btn:D.btn,support:D.support,footer:D.footer,theme:D.theme,show:D.show,style:D.style,accent:D.accent,secondary:D.secondary,cardStyle:D.cardStyle,density:D.density});
 }
 </script>
 </body>
