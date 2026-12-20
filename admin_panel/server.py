@@ -1853,6 +1853,33 @@ def api_app_config(admin=Depends(get_current_admin)):
                 {"id": "delete", "label": "حذف", "method": "DELETE",
                  "endpoint": "/api/discounts/{id}", "style": "danger", "confirm": True},
             ],
+            "edit_form": {
+                "title": "ویرایش کد تخفیف",
+                "submit_url": "/api/discounts/{id}",
+                "method": "PUT",
+                "fields": [
+                    {"key": "code", "label": "کد تخفیف", "type": "text"},
+                    {"key": "is_active", "label": "فعال", "type": "bool"},
+                    {"key": "percent", "label": "درصد تخفیف (خالی=استفاده از مبلغ ثابت)", "type": "number", "nullable": True},
+                    {"key": "fixed_amount", "label": "مبلغ ثابت تخفیف (تومان، خالی=استفاده از درصد)", "type": "number", "nullable": True},
+                    {"key": "max_discount_amount", "label": "سقف مبلغ تخفیف (تومان، فقط برای تخفیف درصدی، خالی=بدون سقف)",
+                     "type": "number", "nullable": True},
+                    {"key": "max_uses", "label": "حداکثر تعداد استفاده (۰=نامحدود)", "type": "number"},
+                    {"key": "per_user_limit", "label": "سقف استفاده‌ی هر کاربر (خالی=نامحدود)", "type": "number", "nullable": True},
+                    {"key": "expires_at", "label": "تاریخ انقضا (خالی=بدون انقضا، فرمت: 2026-12-31T23:59:00)", "type": "text"},
+                    {"key": "min_purchase", "label": "حداقل مبلغ خرید (تومان)", "type": "number", "nullable": True},
+                    {"key": "max_purchase", "label": "حداکثر مبلغ خرید (تومان)", "type": "number", "nullable": True},
+                    {"key": "audience", "label": "مخاطب", "type": "select",
+                     "options": [["all", "همه‌ی کاربران"], ["normal", "فقط کاربران عادی"], ["reseller", "فقط نمایندگان"]]},
+                    {"key": "first_purchase_only", "label": "فقط برای اولین خرید کاربر", "type": "bool"},
+                    {"key": "product_id", "label": "محدود به یک محصول خاص (خالی=همه)", "type": "select_remote",
+                     "options_source": "/api/products", "option_value_key": "id", "option_label_key": "name", "nullable": True},
+                    {"key": "category_id", "label": "محدود به دسته‌بندی (خالی=همه)", "type": "select_remote",
+                     "options_source": "/api/categories", "option_value_key": "id", "option_label_key": "name", "nullable": True},
+                    {"key": "product_ids", "label": "محدود به چند محصول خاص (خالی=بدون محدودیت)", "type": "select_remote_multi",
+                     "options_source": "/api/products", "option_value_key": "id", "option_label_key": "name", "nullable": True},
+                ],
+            },
             "create_form": {
                 "title": "افزودن کد تخفیف",
                 "submit_url": "/api/discounts",
@@ -2281,8 +2308,6 @@ def api_app_config(admin=Depends(get_current_admin)):
                 ]},
                 {"title": "گردونه شانس", "load_url": "/api/settings/wheel", "submit_url": "/api/settings/wheel", "fields": [
                     {"key": "enabled", "label": "فعال", "type": "bool"},
-                    {"key": "win_percent", "label": "درصد برد", "type": "number"},
-                    {"key": "prizes", "label": "جوایز (با کاما جدا شود)", "type": "number_list"},
                     {"key": "expiry_hours", "label": "اعتبار کد (ساعت)", "type": "number"},
                     {"key": "cooldown_hours", "label": "فاصله چرخش (ساعت)", "type": "number"},
                 ]},
@@ -4615,7 +4640,7 @@ async def _admin_adjust_custom_config(custom_config_id: int, body: AdminSvcAdjus
                 raise HTTPException(400, tr(f"حداکثر کاهش مجاز کمتر از {max(max_reduce, 0):.2f} گیگ است (حجم باقیمانده کاربر)."))
         if days:
             try:
-                expires = datetime.fromisoformat(cc["expires_at"])
+                expires = datetime.fromisoformat(cc["expires_at"]).replace(tzinfo=None)
             except (TypeError, ValueError):
                 raise HTTPException(400, tr("تاریخ انقضای این سرویس معتبر نیست."))
             remaining = (expires - datetime.utcnow()).total_seconds() / 86400
@@ -6586,6 +6611,16 @@ def _clean_product_delivery_text(value) -> str:
     return text
 
 
+def _clean_delivery_delay(value) -> int:
+    try:
+        delay = int(value)
+    except (TypeError, ValueError):
+        raise HTTPException(400, tr("تأخیر ارسال متن باید عددی بین ۰ تا ۶۰ ثانیه باشد."))
+    if delay < 0 or delay > 60:
+        raise HTTPException(400, tr("تأخیر ارسال متن باید عددی بین ۰ تا ۶۰ ثانیه باشد."))
+    return delay
+
+
 class DeliveryTextBody(BaseModel):
     text: str = ""
 
@@ -6640,6 +6675,7 @@ class ProductEditBody(BaseModel):
     ai_description: Optional[str] = None
     start_on_first_use: Optional[bool] = None
     delivery_text: Optional[str] = None  # متن تحویل کانفیگ اختصاصی محصول؛ None=بدون تغییر، ""=حذف
+    delivery_text_delay: Optional[int] = None  # تأخیر ارسال متن تحویل (ثانیه، ۰ تا ۶۰)؛ None=بدون تغییر
 
 
 @app.put("/api/products/{product_id}")
@@ -6881,6 +6917,7 @@ async def api_edit_product(product_id: int, body: ProductEditBody, admin=Depends
         provision_target_config=target_config_update, ai_description=body.ai_description,
         btn_style=(body.btn_style if body.btn_style is not None else ...),
         delivery_text=(_clean_product_delivery_text(body.delivery_text) if body.delivery_text is not None else ...),
+        delivery_text_delay=(_clean_delivery_delay(body.delivery_text_delay) if body.delivery_text_delay is not None else ...),
         start_on_first_use=(
             _checked_product_first_use(
                 body.start_on_first_use, effective_server_id, effective_ssh_node_id,
@@ -7046,6 +7083,41 @@ def api_add_discount(body: DiscountBody, admin=Depends(require_permission("disco
     )
     db.log_admin_action(admin["id"], "discount_add", body.code, "discount", code_id)
     return {"id": code_id}
+
+
+class DiscountUpdateBody(BaseModel):
+    """ویرایش کامل کد تخفیف؛ فقط فیلدهای ارسال‌شده تغییر می‌کنند (null = بدون محدودیت برای فیلدهای اختیاری)."""
+    code: Optional[str] = None
+    percent: Optional[int] = None
+    fixed_amount: Optional[int] = None
+    max_discount_amount: Optional[int] = None
+    max_uses: Optional[int] = None
+    expires_at: Optional[str] = None
+    min_purchase: Optional[int] = None
+    max_purchase: Optional[int] = None
+    product_id: Optional[int] = None
+    category_id: Optional[int] = None
+    product_ids: Optional[List[int]] = None
+    per_user_limit: Optional[int] = None
+    first_purchase_only: Optional[bool] = None
+    audience: Optional[str] = None
+    is_active: Optional[bool] = None
+
+
+@app.put("/api/discounts/{code_id}")
+def api_update_discount(code_id: int, body: DiscountUpdateBody, admin=Depends(require_permission("discounts"))):
+    if not db.get_discount_code_by_id(code_id):
+        raise HTTPException(404, "کد تخفیف پیدا نشد.")
+    fields = {k: getattr(body, k) for k in (getattr(body, "model_fields_set", None) or getattr(body, "__fields_set__", set()))}
+    # تاریخ خالی از فرم موبایل ("") یعنی بدون انقضا
+    if "expires_at" in fields and not fields["expires_at"]:
+        fields["expires_at"] = None
+    try:
+        db.update_discount_code_full(code_id, **fields)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    db.log_admin_action(admin["id"], "discount_edit", ",".join(sorted(fields)), "discount", code_id)
+    return {"ok": True}
 
 
 class DiscountBulkDeleteBody(BaseModel):
@@ -9099,6 +9171,10 @@ class PanelServerAdvancedBody(BaseModel):
     socks_proxy: Optional[str] = None
     transfer_price: Optional[int] = None
     allow_transfer_target: Optional[bool] = None
+    allow_buy: Optional[bool] = None
+    allow_renew: Optional[bool] = None
+    allow_single_config: Optional[bool] = None
+    wui_send_zip: Optional[bool] = None
     used_for_reseller: Optional[bool] = None
     start_on_first_use: Optional[bool] = None
     dsub_enabled: Optional[bool] = None
@@ -9165,6 +9241,11 @@ def _panel_server_public(s, health=None) -> dict:
         "onhold_supported": s["panel_type"] in PANEL_ONHOLD_TYPES,
         "max_services": _row_get(s, "max_services", None),
         "allow_transfer_target": bool(_row_get(s, "allow_transfer_target", 0)),
+        "allow_buy": _row_get(s, "allow_buy", 1) is None or bool(_row_get(s, "allow_buy", 1)),
+        "allow_renew": _row_get(s, "allow_renew", 1) is None or bool(_row_get(s, "allow_renew", 1)),
+        "allow_single_config": _row_get(s, "allow_single_config", 1) is None or bool(_row_get(s, "allow_single_config", 1)),
+        "wui_send_zip": bool(int(_row_get(s, "wui_send_zip", 0) or 0)),
+        "is_wui": s["panel_type"] == "wui",
         "dsub_enabled": bool(_row_get(s, "dsub_profile_id", None)) or _row_get(s, "dsub_enabled", 1) is None or int(_row_get(s, "dsub_enabled", 1)) != 0,
         "dsub_required": s["panel_type"] in _dsub_module().PANEL_DSUB_REQUIRED_TYPES,
         "transfer_price": int(_row_get(s, "transfer_price", 0) or 0),
@@ -9849,6 +9930,18 @@ async def api_panel_server_advanced_update(server_id: int, body: PanelServerAdva
     if body.allow_transfer_target is not None:
         fields["allow_transfer_target"] = 1 if body.allow_transfer_target else 0
         notes.append(f"allow_transfer_target={fields['allow_transfer_target']}")
+    if body.allow_buy is not None:
+        fields["allow_buy"] = 1 if body.allow_buy else 0
+        notes.append(f"allow_buy={fields['allow_buy']}")
+    if body.allow_renew is not None:
+        fields["allow_renew"] = 1 if body.allow_renew else 0
+        notes.append(f"allow_renew={fields['allow_renew']}")
+    if body.wui_send_zip is not None and server["panel_type"] == "wui":
+        fields["wui_send_zip"] = 1 if body.wui_send_zip else 0
+        notes.append(f"wui_send_zip={fields['wui_send_zip']}")
+    if body.allow_single_config is not None:
+        fields["allow_single_config"] = 1 if body.allow_single_config else 0
+        notes.append(f"allow_single_config={fields['allow_single_config']}")
     if body.used_for_reseller is not None:
         fields["used_for_reseller"] = 1 if body.used_for_reseller else 0
         notes.append(f"used_for_reseller={fields['used_for_reseller']}")
@@ -10526,6 +10619,11 @@ def api_dsp_settings_put(profile_id: int, body: DspSettingsBody, admin=Depends(r
                 raise HTTPException(400, err)
         if key in ("dsub_accent_color", "dsub_secondary_color") and value and not re.fullmatch(r"#[0-9a-fA-F]{6}", value):
             raise HTTPException(400, "رنگ نامعتبر است؛ کد HEX شش‌رقمی مثل #6366F1 لازم است.")
+        if key in ("dsub_custom_btn_title", "dsub_custom_btn_url"):
+            err = ds.validate_custom_btn_value(key, value)
+            if err:
+                raise HTTPException(400, err)
+            value = value.strip()
         if key != "dsub_custom_template" and len(value) > 420000:
             raise HTTPException(400, "مقدار بیش از حد بزرگ است.")
         value, _errs = ds.canonical_prefill(key, value)
@@ -10744,6 +10842,12 @@ def api_set_setting(body: SettingBody, admin=Depends(require_permission("setting
         _err = _ds.validate_custom_template(body.value)
         if _err:
             raise HTTPException(400, _err)
+    if body.key in ("dsub_custom_btn_title", "dsub_custom_btn_url"):
+        import dedicated_sub as _ds
+        _err = _ds.validate_custom_btn_value(body.key, body.value)
+        if _err:
+            raise HTTPException(400, _err)
+        body.value = (body.value or "").strip()
     if body.key == "netmap_locations" and (body.value or "").strip():
         import json as _json
         try:
@@ -10854,6 +10958,39 @@ def api_delete_qr_background(admin=Depends(require_permission("settings"))):
     db.log_admin_action(admin["id"], "qr_background_remove",
                         f"تصویر پس‌زمینه‌ی QR حذف شد (پنل وب - {admin['username']})")
     return _qr_bg_status()
+
+
+# ---- تصویر پیام دعوت رفرال (فایل مشترک با ربات؛ referral_image.py) ----
+@app.get("/api/settings/referral-image")
+def api_get_referral_image(admin=Depends(require_permission("settings"))):
+    import referral_image as _ri
+    if not _ri.has_image():
+        return {"has": False, "image": None}
+    return {"has": True, "image": "data:image/jpeg;base64," + base64.b64encode(_ri.read_image()).decode("ascii")}
+
+
+@app.post("/api/settings/referral-image")
+async def api_set_referral_image(photo: UploadFile = File(...), admin=Depends(require_permission("settings"))):
+    import referral_image as _ri
+    if not photo.content_type or not photo.content_type.startswith("image/"):
+        raise HTTPException(400, tr("فقط فایل تصویری مجاز است."))
+    content = await photo.read(_ri.MAX_BYTES + 1)
+    try:
+        await asyncio.to_thread(_ri.save_image_bytes, content)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    db.log_admin_action(admin["id"], "referral_image_change",
+                        f"تصویر پیام دعوت رفرال تغییر کرد (پنل وب - {admin['username']})")
+    return {"has": True, "image": "data:image/jpeg;base64," + base64.b64encode(_ri.read_image()).decode("ascii")}
+
+
+@app.delete("/api/settings/referral-image")
+def api_delete_referral_image(admin=Depends(require_permission("settings"))):
+    import referral_image as _ri
+    _ri.remove_image()
+    db.log_admin_action(admin["id"], "referral_image_remove",
+                        f"تصویر پیام دعوت رفرال حذف شد (پنل وب - {admin['username']})")
+    return {"has": False, "image": None}
 
 
 # قابلیت ۵۰: «متن‌های ربات» - رجیستری کامل (کاربر + ادمین) که با اسکن خودکار
@@ -11365,32 +11502,139 @@ def api_resolve_referral_fraud_flag(flag_id: int, admin=Depends(require_permissi
 
 
 class WheelSettingsBody(BaseModel):
+    # win_percent / prizes فیلدهای قدیمی‌اند و دیگر ذخیره نمی‌شوند (جوایز با endpointهای /prizes مدیریت می‌شوند)؛
+    # فقط برای سازگاری با کش قدیمی مرورگر پذیرفته می‌شوند.
     enabled: bool
-    win_percent: int
-    prizes: list[int]
     expiry_hours: int
     cooldown_hours: int
+    win_percent: Optional[float] = None
+    prizes: Optional[list] = None
+
+
+class WheelPrizeBody(BaseModel):
+    kind: str = "discount"
+    title: str = ""
+    chance: float
+    discount_percent: Optional[int] = None
+    name_prefix: Optional[str] = None
+    panel_server_id: Optional[int] = None
+    volume_mb: Optional[int] = None
+    duration_hours: Optional[int] = None
+
+
+class WheelPrizeUpdateBody(BaseModel):
+    title: Optional[str] = None
+    chance: Optional[float] = None
+    is_active: Optional[bool] = None
+
+
+def _wheel_prize_view(r) -> dict:
+    server = db.get_panel_server(r["panel_server_id"]) if r["panel_server_id"] else None
+    return {
+        "id": r["id"], "kind": r["kind"], "title": r["title"], "chance": float(r["chance"] or 0),
+        "discount_percent": r["discount_percent"], "name_prefix": r["name_prefix"],
+        "panel_server_id": r["panel_server_id"], "panel_name": server["name"] if server else None,
+        "volume_mb": r["volume_mb"], "duration_hours": r["duration_hours"], "is_active": bool(r["is_active"]),
+    }
+
+
+def _wheel_payload() -> dict:
+    """همان داده‌ای که ربات از جدول wheel_prizes و تنظیمات می‌خواند (منبع حقیقت واحد)."""
+    s = db.get_wheel_settings()
+    total = round(float(db.wheel_chance_total()), 2)
+    return {
+        "enabled": s["enabled"],
+        "expiry_hours": s["expiry_hours"],
+        "code_expiry_hours": s["expiry_hours"],
+        "cooldown_hours": s["cooldown_hours"],
+        "win_percent": total,
+        "chance_total": total,
+        "prizes": [_wheel_prize_view(r) for r in db.list_wheel_prizes()],
+    }
+
+
+def _wheel_check_chance(chance: float, exclude_id: Optional[int] = None) -> float:
+    value = round(float(chance), 2)
+    if value <= 0 or value > 100:
+        raise HTTPException(400, tr("درصد شانس باید بیشتر از 0 و حداکثر 100 باشد."))
+    if db.wheel_chance_total(exclude_id) + value > 100.0001:
+        free = max(0.0, 100.0 - db.wheel_chance_total(exclude_id))
+        raise HTTPException(400, tr(f"مجموع شانس جوایز فعال نمی‌تواند از 100٪ بیشتر شود. حداکثر شانس آزاد: {free:g}٪"))
+    return value
 
 
 @app.get("/api/settings/wheel")
 def api_get_wheel_settings(admin=Depends(require_permission("settings"))):
-    return db.get_wheel_settings()
+    return _wheel_payload()
 
 
 @app.post("/api/settings/wheel")
 def api_set_wheel_settings(body: WheelSettingsBody, admin=Depends(require_permission("settings"))):
-    if body.win_percent < 0 or body.win_percent > 100:
-        raise HTTPException(400, tr("درصد برد باید بین ۰ تا ۱۰۰ باشد."))
-    if not body.prizes or any(p <= 0 for p in body.prizes):
-        raise HTTPException(400, tr("حداقل یک جایزه‌ی معتبر (بزرگ‌تر از صفر) لازم است."))
     if body.expiry_hours <= 0 or body.cooldown_hours <= 0:
         raise HTTPException(400, tr("مقادیر ساعت باید بزرگ‌تر از صفر باشند."))
     db.set_setting("wheel_enabled", "1" if body.enabled else "0")
-    db.set_setting("wheel_win_percent", str(body.win_percent))
-    db.set_wheel_prizes(body.prizes)
     db.set_setting("wheel_code_expiry_hours", str(body.expiry_hours))
     db.set_setting("wheel_cooldown_hours", str(body.cooldown_hours))
     db.log_admin_action(admin["id"], "setting_change", f"wheel updated (پنل وب - {admin['username']})", "setting", "wheel")
+    return {"ok": True}
+
+
+@app.post("/api/settings/wheel/prizes")
+def api_create_wheel_prize(body: WheelPrizeBody, admin=Depends(require_permission("settings"))):
+    chance = _wheel_check_chance(body.chance)
+    if body.kind == "discount":
+        if not body.discount_percent or not (1 <= body.discount_percent <= 100):
+            raise HTTPException(400, tr("درصد تخفیف باید عددی بین 1 تا 100 باشد."))
+        prize_id = db.create_wheel_prize("discount", f"کد تخفیف {body.discount_percent}٪", chance, body.discount_percent)
+    elif body.kind == "config":
+        title = (body.title or "").strip()
+        prefix = (body.name_prefix or "").strip()
+        if not title:
+            raise HTTPException(400, tr("نام جایزه الزامی است."))
+        if not prefix or not prefix.isascii() or not prefix.replace("_", "").isalnum():
+            raise HTTPException(400, tr("پیشوند باید فقط شامل حروف/عدد انگلیسی باشد."))
+        if not body.panel_server_id or not db.get_panel_server(body.panel_server_id):
+            raise HTTPException(400, tr("سرور پنل نامعتبر است."))
+        if not body.volume_mb or body.volume_mb <= 0 or not body.duration_hours or body.duration_hours <= 0:
+            raise HTTPException(400, tr("حجم و مدت باید عدد صحیح مثبت باشند."))
+        prize_id = db.create_wheel_prize("config", title, chance, None, prefix, body.panel_server_id,
+                                         body.volume_mb, body.duration_hours)
+    else:
+        raise HTTPException(400, tr("نوع جایزه نامعتبر است."))
+    db.log_admin_action(admin["id"], "setting_change", f"wheel prize #{prize_id} created (پنل وب - {admin['username']})", "setting", "wheel")
+    return {"ok": True, "id": prize_id}
+
+
+@app.put("/api/settings/wheel/prizes/{prize_id}")
+def api_update_wheel_prize(prize_id: int, body: WheelPrizeUpdateBody, admin=Depends(require_permission("settings"))):
+    prize = db.get_wheel_prize(prize_id)
+    if not prize:
+        raise HTTPException(404, tr("جایزه پیدا نشد."))
+    fields = {}
+    if body.title is not None and prize["kind"] == "config":
+        title = body.title.strip()
+        if not title:
+            raise HTTPException(400, tr("نام جایزه الزامی است."))
+        fields["title"] = title
+    will_be_active = bool(prize["is_active"]) if body.is_active is None else bool(body.is_active)
+    if body.chance is not None:
+        value = round(float(body.chance), 2)
+        fields["chance"] = _wheel_check_chance(value, prize_id) if will_be_active else value
+    if body.is_active is not None:
+        if body.is_active and not prize["is_active"]:
+            _wheel_check_chance(fields.get("chance", prize["chance"]), prize_id)
+        fields["is_active"] = 1 if body.is_active else 0
+    db.update_wheel_prize(prize_id, **fields)
+    db.log_admin_action(admin["id"], "setting_change", f"wheel prize #{prize_id} updated (پنل وب - {admin['username']})", "setting", "wheel")
+    return {"ok": True}
+
+
+@app.delete("/api/settings/wheel/prizes/{prize_id}")
+def api_delete_wheel_prize(prize_id: int, admin=Depends(require_permission("settings"))):
+    if not db.get_wheel_prize(prize_id):
+        raise HTTPException(404, tr("جایزه پیدا نشد."))
+    db.delete_wheel_prize(prize_id)
+    db.log_admin_action(admin["id"], "setting_change", f"wheel prize #{prize_id} deleted (پنل وب - {admin['username']})", "setting", "wheel")
     return {"ok": True}
 
 

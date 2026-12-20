@@ -8,7 +8,7 @@
 """
 
 import asyncio
-from config_delivery import qr_bytes_with_fallback, build_summary_text, get_post_delivery_media, get_post_delivery_text, prepare_delivery, strip_html
+from config_delivery import qr_bytes_with_fallback, build_summary_text, get_post_delivery_media, get_post_delivery_text, prepare_delivery, strip_html, delivery_home_markup_dict
 from admin_panel.telegram_notify import send_message as tg_send, send_photo as tg_send_photo, copy_message as tg_copy_message, send_document_bytes as tg_send_doc, send_sticker as tg_send_sticker
 import delivery_extras
 from config import BOT_TOKEN
@@ -111,18 +111,27 @@ async def deliver_config_to_user_web(
         except Exception:
             delivery_panel_type = ""
 
-    async def _send_html(text: str) -> None:
-        ok = await tg_send(bot_token, user_tg_id, text, parse_mode="HTML")
+    async def _send_html(text: str, reply_markup: dict = None) -> None:
+        ok = await tg_send(bot_token, user_tg_id, text, parse_mode="HTML", reply_markup=reply_markup)
         if not ok:
-            await tg_send(bot_token, user_tg_id, strip_html(text))
+            await tg_send(bot_token, user_tg_id, strip_html(text), reply_markup=reply_markup)
 
     if db is not None and order_id:
         try:
             p_text, p_sticker = await asyncio.to_thread(delivery_extras.get_product_delivery_extras, db, order_id)
-            if p_text:
-                await tg_send(bot_token, user_tg_id, delivery_extras.render_product_text(p_text, product_name, order_id))
-            if p_sticker:
-                await tg_send_sticker(bot_token, user_tg_id, p_sticker)
+
+            async def _send_extras() -> None:
+                if p_text:
+                    await tg_send(bot_token, user_tg_id, delivery_extras.render_product_text(p_text, product_name, order_id))
+                if p_sticker:
+                    await tg_send_sticker(bot_token, user_tg_id, p_sticker)
+
+            if p_text or p_sticker:
+                p_delay = await asyncio.to_thread(delivery_extras.get_product_delivery_delay, db, order_id)
+                if p_delay > 0:
+                    delivery_extras.run_after(p_delay, _send_extras)
+                else:
+                    await _send_extras()
         except Exception:
             pass
 
@@ -130,20 +139,22 @@ async def deliver_config_to_user_web(
         caption, extras = await prepare_delivery(link, product_name, idx, total, db=db, user_tg_id=user_tg_id, panel_type=delivery_panel_type)
 
         sent = False
+        home_markup = delivery_home_markup_dict(db, user_tg_id)
         try:
             qr_bytes = await qr_bytes_with_fallback(link, db)
             if qr_bytes:
-                sent = await tg_send_photo(bot_token, user_tg_id, qr_bytes, "config_qr.png", caption, parse_mode="HTML")
+                sent = await tg_send_photo(bot_token, user_tg_id, qr_bytes, "config_qr.png", caption, parse_mode="HTML",
+                                           reply_markup=home_markup if not extras else None)
                 if not sent:
                     # کپشن قالب (HTML نامعتبر/بلند) نباید QR را از بین ببرد: عکس بدون کپشن، متن جدا
                     await tg_send_photo(bot_token, user_tg_id, qr_bytes, "config_qr.png")
         except Exception:
             sent = False
         if not sent:
-            await _send_html(caption)
+            await _send_html(caption, reply_markup=home_markup if not extras else None)
 
-        for extra in extras:
-            await _send_html(extra)
+        for e_i, extra in enumerate(extras):
+            await _send_html(extra, reply_markup=home_markup if e_i == len(extras) - 1 else None)
 
         if db is not None:
             try:
