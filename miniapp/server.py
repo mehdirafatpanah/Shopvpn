@@ -1208,6 +1208,8 @@ def api_custom_config_renewal_full_plans(custom_config_id: int, auth=Depends(get
     tg_id, db, _ = auth
     _require_svc_feature(db, "svc_show_renew_full")
     cc = _owned_custom_config_or_404(db, custom_config_id, tg_id)
+    if db.custom_config_renew_blocked(cc):
+        raise HTTPException(status_code=403, detail=tr("تمدید سرویس‌های این پنل در حال حاضر غیرفعال است."))
     all_products = [p for p in db.get_all_products() if p["is_auto_provision"] and p["is_active"]]
     products = [p for p in all_products if p["provision_server_id"] == cc["panel_server_id"]]
     # قوانین «تمدید کامل» هر محصول (خاموش‌بودن تمدید / فقط-هم‌نوع)
@@ -1237,6 +1239,7 @@ def api_custom_config_renewal_full_plans(custom_config_id: int, auth=Depends(get
 
 class RenewFullBody(BaseModel):
     product_id: int
+    use_wallet: bool = True  # آیا از کیف پول استفاده شود
 
 
 @app.post("/api/custom-configs/{custom_config_id}/renew-full")
@@ -1244,6 +1247,8 @@ async def api_custom_config_renew_full(custom_config_id: int, body: RenewFullBod
     tg_id, db, tenant = auth
     _require_svc_feature(db, "svc_show_renew_full")
     cc = _owned_custom_config_or_404(db, custom_config_id, tg_id)
+    if db.custom_config_renew_blocked(cc):
+        raise HTTPException(status_code=403, detail=tr("تمدید سرویس‌های این پنل در حال حاضر غیرفعال است."))
     product = db.get_product(body.product_id)
     if not product or not product["is_auto_provision"] or not product["is_active"]:
         raise HTTPException(status_code=400, detail=tr("این پلن یافت نشد."))
@@ -1268,7 +1273,8 @@ async def api_custom_config_renew_full(custom_config_id: int, body: RenewFullBod
     if discount_percent:
         price = round(price * (100 - discount_percent) / 100)
 
-    plan = db.plan_wallet_spend(tg_id, price)
+    # بررسی انتخاب کاربر: آیا از کیف پول استفاده کند
+    plan = db.plan_wallet_spend(tg_id, price, body.use_wallet)
     if plan["blocked"]:
         raise HTTPException(status_code=400, detail=plan["message"])
     wallet_used = plan["wallet_used"]
@@ -1356,6 +1362,7 @@ class CustomConfigPurchase(BaseModel):
     username: str
     volume_gb: int
     use_credit: bool = False  # True یعنی از اعتبار گیگ نمایندگی (رایگان) ساخته شود
+    use_wallet: bool = True  # آیا از کیف پول استفاده شود (فقط برای use_credit=False)
 
 
 def _valid_custom_username(username: str) -> bool:
@@ -1460,6 +1467,8 @@ async def api_create_custom_config(body: CustomConfigPurchase, auth=Depends(requ
     server = db.get_panel_server_for_usage("custom_config")
     if not server or not server["is_active"]:
         raise HTTPException(status_code=400, detail=tr("در حال حاضر سروری برای ساخت کانفیگ شخصی فعال نیست."))
+    if not db.panel_allows_buy(server["id"]):
+        raise HTTPException(status_code=400, detail=tr("خرید جدید روی این پنل در حال حاضر غیرفعال است."))
     try:
         import payg
         cost_quote = payg.custom_plan_cost(db, int(server["id"]), int(body.volume_gb), int(settings["duration_days"]), 1, "*")
@@ -1487,7 +1496,8 @@ async def api_create_custom_config(body: CustomConfigPurchase, auth=Depends(requ
     price = tier_info["total_after"]
     allowed_methods = db.get_effective_custom_config_payment_methods()
     wallet_allowed = allowed_methods is None or "wallet" in allowed_methods
-    plan = db.plan_wallet_spend(tg_id, price, wallet_allowed)
+    # برررسی انتخاب کاربر: آیا از کیف پول استفاده کند
+    plan = db.plan_wallet_spend(tg_id, price, wallet_allowed and body.use_wallet)
     if plan["blocked"]:
         raise HTTPException(status_code=400, detail=plan["message"])
     wallet_used = plan["wallet_used"]
@@ -2708,6 +2718,7 @@ class OrderCreate(BaseModel):
     product_id: int
     quantity: int = 1
     discount_code: Optional[str] = None
+    use_wallet: bool = True  # آیا از کیف پول استفاده شود
 
 
 class TopupCreate(BaseModel):
@@ -2738,6 +2749,8 @@ async def api_create_order(body: OrderCreate, request: Request, auth=Depends(req
     product = db.get_product(body.product_id)
     if not product or not product["is_active"]:
         raise HTTPException(status_code=400, detail=tr("این محصول موجود نیست."))
+    if db.product_buy_blocked(product):
+        raise HTTPException(status_code=400, detail=tr("خرید جدید این محصول در حال حاضر غیرفعال است."))
     if product["is_auto_provision"]:
         pass  # سقفی برای تعداد نیست؛ کافی بودن اعتبار حجمی لحظه‌ی ساخت واقعی چک می‌شود
     else:
@@ -2762,7 +2775,8 @@ async def api_create_order(body: OrderCreate, request: Request, auth=Depends(req
     price_after_code = max(total_price - discount_amount, 0)
     allowed_methods = db.get_product_payment_methods(body.product_id)
     wallet_allowed = allowed_methods is None or "wallet" in allowed_methods
-    plan = db.plan_wallet_spend(tg_id, price_after_code, wallet_allowed)
+    # بررسی انتخاب کاربر: آیا از کیف پول استفاده کند
+    plan = db.plan_wallet_spend(tg_id, price_after_code, wallet_allowed and body.use_wallet)
     if plan["blocked"]:
         raise HTTPException(status_code=400, detail=plan["message"])
     wallet_used = plan["wallet_used"]
@@ -7040,11 +7054,29 @@ class ReferralSettingsUpdate(BaseModel):
 
 
 class WheelSettingsUpdate(BaseModel):
+    # win_percent / prizes قدیمی‌اند و ذخیره نمی‌شوند (جوایز با endpointهای /prizes مدیریت می‌شوند).
     enabled: bool
-    win_percent: int
-    prizes: list[int]
     expiry_hours: int
     cooldown_hours: int
+    win_percent: Optional[float] = None
+    prizes: Optional[list] = None
+
+
+class WheelPrizeCreate(BaseModel):
+    kind: str = "discount"
+    title: str = ""
+    chance: float
+    discount_percent: Optional[int] = None
+    name_prefix: Optional[str] = None
+    panel_server_id: Optional[int] = None
+    volume_mb: Optional[int] = None
+    duration_hours: Optional[int] = None
+
+
+class WheelPrizeUpdate(BaseModel):
+    title: Optional[str] = None
+    chance: Optional[float] = None
+    is_active: Optional[bool] = None
 
 
 class RenewalSettingsUpdate(BaseModel):
@@ -7270,26 +7302,109 @@ def api_admin_set_referral_settings(body: ReferralSettingsUpdate, auth=Depends(r
     return {"status": "ok"}
 
 
+def _wheel_payload(db) -> dict:
+    """همان داده‌ای که ربات از جدول wheel_prizes و تنظیمات می‌خواند (منبع حقیقت واحد)."""
+    st = db.get_wheel_settings()
+    total = round(float(db.wheel_chance_total()), 2)
+    prizes = []
+    for r in db.list_wheel_prizes():
+        server = db.get_panel_server(r["panel_server_id"]) if r["panel_server_id"] else None
+        prizes.append({
+            "id": r["id"], "kind": r["kind"], "title": r["title"], "chance": float(r["chance"] or 0),
+            "discount_percent": r["discount_percent"], "name_prefix": r["name_prefix"],
+            "panel_name": server["name"] if server else None,
+            "volume_mb": r["volume_mb"], "duration_hours": r["duration_hours"], "is_active": bool(r["is_active"]),
+        })
+    return {
+        "enabled": st["enabled"], "expiry_hours": st["expiry_hours"], "cooldown_hours": st["cooldown_hours"],
+        "win_percent": total, "chance_total": total, "prizes": prizes,
+        "panels": [{"id": x["id"], "name": x["name"]} for x in db.get_panel_servers(True)],
+    }
+
+
+def _wheel_check_chance(db, chance: float, exclude_id: Optional[int] = None) -> float:
+    value = round(float(chance), 2)
+    if value <= 0 or value > 100:
+        raise HTTPException(status_code=400, detail=tr("درصد شانس باید بیشتر از 0 و حداکثر 100 باشد."))
+    used = db.wheel_chance_total(exclude_id)
+    if used + value > 100.0001:
+        raise HTTPException(status_code=400, detail=tr(f"مجموع شانس جوایز فعال نمی‌تواند از 100٪ بیشتر شود. حداکثر شانس آزاد: {max(0.0, 100.0 - used):g}٪"))
+    return value
+
+
 @app.get("/api/admin/settings/wheel")
 def api_admin_get_wheel_settings(auth=Depends(require_senior_admin)):
     _, db, _ = auth
-    return db.get_wheel_settings()
+    return _wheel_payload(db)
 
 
 @app.post("/api/admin/settings/wheel")
 def api_admin_set_wheel_settings(body: WheelSettingsUpdate, auth=Depends(require_senior_admin)):
     _, db, _ = auth
-    if body.win_percent < 0 or body.win_percent > 100:
-        raise HTTPException(status_code=400, detail=tr("درصد برد باید بین ۰ تا ۱۰۰ باشد."))
-    if not body.prizes or any(p <= 0 for p in body.prizes):
-        raise HTTPException(status_code=400, detail=tr("حداقل یک جایزه‌ی معتبر (بزرگ‌تر از صفر) لازم است."))
     if body.expiry_hours <= 0 or body.cooldown_hours <= 0:
         raise HTTPException(status_code=400, detail=tr("مقادیر ساعت باید بزرگ‌تر از صفر باشند."))
     db.set_setting("wheel_enabled", "1" if body.enabled else "0")
-    db.set_setting("wheel_win_percent", str(body.win_percent))
-    db.set_wheel_prizes(body.prizes)
     db.set_setting("wheel_code_expiry_hours", str(body.expiry_hours))
     db.set_setting("wheel_cooldown_hours", str(body.cooldown_hours))
+    return {"status": "ok"}
+
+
+@app.post("/api/admin/settings/wheel/prizes")
+def api_admin_create_wheel_prize(body: WheelPrizeCreate, auth=Depends(require_senior_admin)):
+    _, db, _ = auth
+    chance = _wheel_check_chance(db, body.chance)
+    if body.kind == "discount":
+        if not body.discount_percent or not (1 <= body.discount_percent <= 100):
+            raise HTTPException(status_code=400, detail=tr("درصد تخفیف باید عددی بین 1 تا 100 باشد."))
+        pid = db.create_wheel_prize("discount", f"کد تخفیف {body.discount_percent}٪", chance, body.discount_percent)
+    elif body.kind == "config":
+        title = (body.title or "").strip()
+        prefix = (body.name_prefix or "").strip()
+        if not title:
+            raise HTTPException(status_code=400, detail=tr("نام جایزه الزامی است."))
+        if not prefix or not prefix.isascii() or not prefix.replace("_", "").isalnum():
+            raise HTTPException(status_code=400, detail=tr("پیشوند باید فقط شامل حروف/عدد انگلیسی باشد."))
+        if not body.panel_server_id or not db.get_panel_server(body.panel_server_id):
+            raise HTTPException(status_code=400, detail=tr("سرور پنل نامعتبر است."))
+        if not body.volume_mb or body.volume_mb <= 0 or not body.duration_hours or body.duration_hours <= 0:
+            raise HTTPException(status_code=400, detail=tr("حجم و مدت باید عدد صحیح مثبت باشند."))
+        pid = db.create_wheel_prize("config", title, chance, None, prefix, body.panel_server_id,
+                                    body.volume_mb, body.duration_hours)
+    else:
+        raise HTTPException(status_code=400, detail=tr("نوع جایزه نامعتبر است."))
+    return {"status": "ok", "id": pid}
+
+
+@app.put("/api/admin/settings/wheel/prizes/{prize_id}")
+def api_admin_update_wheel_prize(prize_id: int, body: WheelPrizeUpdate, auth=Depends(require_senior_admin)):
+    _, db, _ = auth
+    prize = db.get_wheel_prize(prize_id)
+    if not prize:
+        raise HTTPException(status_code=404, detail=tr("جایزه پیدا نشد."))
+    fields = {}
+    if body.title is not None and prize["kind"] == "config":
+        title = body.title.strip()
+        if not title:
+            raise HTTPException(status_code=400, detail=tr("نام جایزه الزامی است."))
+        fields["title"] = title
+    will_be_active = bool(prize["is_active"]) if body.is_active is None else bool(body.is_active)
+    if body.chance is not None:
+        value = round(float(body.chance), 2)
+        fields["chance"] = _wheel_check_chance(db, value, prize_id) if will_be_active else value
+    if body.is_active is not None:
+        if body.is_active and not prize["is_active"]:
+            _wheel_check_chance(db, fields.get("chance", prize["chance"]), prize_id)
+        fields["is_active"] = 1 if body.is_active else 0
+    db.update_wheel_prize(prize_id, **fields)
+    return {"status": "ok"}
+
+
+@app.delete("/api/admin/settings/wheel/prizes/{prize_id}")
+def api_admin_delete_wheel_prize(prize_id: int, auth=Depends(require_senior_admin)):
+    _, db, _ = auth
+    if not db.get_wheel_prize(prize_id):
+        raise HTTPException(status_code=404, detail=tr("جایزه پیدا نشد."))
+    db.delete_wheel_prize(prize_id)
     return {"status": "ok"}
 
 
