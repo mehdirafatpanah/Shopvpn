@@ -19,6 +19,7 @@ from aiogram import BaseMiddleware
 
 import ai_support
 import global_switch
+import report_router
 import user_limit as ul
 from i18n import tr
 from spam_guard import ThrottleMiddleware
@@ -223,6 +224,16 @@ def create_business_router(db, language_mw=None) -> Router:
         ])
         await _notify_seller(bot, conn, "\n".join(lines), markup)
         await asyncio.to_thread(db.clear_business_ai_conversation, conn["id"], chat_id)
+        # اطلاع به تاپیک AI درباره‌ی تحویل به انسان
+        event = report_router.format_event(
+            "🤝 تحویل دستیار به انسان",
+            [
+                f"👤 مشتری: {_customer_label(chat)}",
+                f"🆔 کاربر: <code>{user.id}</code>",
+                f"📝 آخرین پیام: {html.escape(user_text[:200])}",
+            ]
+        )
+        await report_router.notify(bot, db, "business_ai", event, patient=False)
 
     async def _maybe_prune():
         now = time.monotonic()
@@ -298,8 +309,19 @@ def create_business_router(db, language_mw=None) -> Router:
                 try:
                     mode = ai_support.BUSINESS_SALES if _flag(db, KEY_SALES_CARD) else True
                     result = await ai_support.get_reply(db, user.id, history, text, business_mode=mode)
-                except Exception:
+                except Exception as e:
                     logger.exception("business AI reply failed for user %s", user.id)
+                    exc_info = str(e) if str(e) else e.__class__.__name__
+                    event = report_router.format_event(
+                        "🤖 خطای دستیار هوشمند چت بیزنس",
+                        [
+                            f"👤 مشتری: {_customer_label(chat)}",
+                            f"🆔 کاربر: <code>{user.id}</code>",
+                            f"📝 متن: {html.escape(text[:200])}",
+                            f"❌ خطا: {html.escape(exc_info[:200])}",
+                        ]
+                    )
+                    await report_router.notify(bot, db, "business_ai", event, patient=False)
                     result = {"reply": FALLBACK_REPLY, "escalate": True}
                 reply = (result.get("reply") or "").strip()
                 if reply:

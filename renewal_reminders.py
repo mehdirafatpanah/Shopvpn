@@ -356,6 +356,8 @@ async def check_and_process_auto_renewals(bot, db) -> int:
         duration_days = row["duration_days"] or 0
         price = volume_gb * price_per_gb + duration_days * price_per_day
         label = row["display_name"] if ("display_name" in row.keys() and row["display_name"]) else row["username"]
+        if row["panel_server_id"] and not await _db(db.panel_allows_renew, row["panel_server_id"]):
+            continue
 
         wallet_credit = await _db(db.get_wallet_credit, user_id)
         plan = await _db(db.plan_wallet_spend, user_id, price)

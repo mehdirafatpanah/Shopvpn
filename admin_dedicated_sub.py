@@ -25,6 +25,8 @@ FIELDS = {
     "dsub_logo_url": ("🖼 لوگوی صفحه", "آدرس تصویر لوگو (فقط https). تصویر مربعی بهتر دیده می‌شود.", 300, "https"),
     "dsub_notice": ("🔔 اطلاعیه", "بالای صفحه‌ی وب و داخل اپ‌هایی که هدر announce را پشتیبانی می‌کنند (Hiddify، Happ...) نشان داده می‌شود.", 200, "text"),
     "dsub_support_url": ("🆘 لینک پشتیبانی", "مثلاً https://t.me/username. دکمه‌ی «پشتیبانی» پایین صفحه و هدر support-url اپ‌ها.", 300, "link"),
+    "dsub_custom_btn_title": ("🔘 عنوان دکمه‌ی دلخواه", "عنوان دکمه‌ای که روی صفحه‌ی ساب نشان داده می‌شود (مثلاً «کانال ما»). خالی = دکمه نمایش داده نمی‌شود.", 40, "text"),
+    "dsub_custom_btn_url": ("🔗 لینک دکمه‌ی دلخواه", "لینکی که با لمس دکمه باز می‌شود. مثلاً https://t.me/channel. باید با https:// یا tg:// شروع شود.", 500, "link"),
     "dsub_footer_text": ("📝 متن پایین صفحه", "یک خط توضیح یا قانون کوتاه پایین صفحه.", 200, "text"),
     "dsub_profile_title": ("🏷 عنوان پروفایل داخل اپ", "نامی که اپ برای این اشتراک نشان می‌دهد. متغیرها: {name} نام سرویس، {user} نام کاربری، {brand} برند.", 80, "text"),
     "dsub_update_interval": ("🔄 بازه‌ی به‌روزرسانی اپ", "هر چند ساعت اپ ساب را دوباره بگیرد (۰ = تصمیم با پنل).", 3, "int:0:168"),
@@ -197,6 +199,7 @@ def register(router: Router, db, senior_admin_only, deny_mid, replace_admin_view
             f"اطلاعیه: {_e(_short(s['dsub_notice'])) or '—'}",
             f"پشتیبانی: {_e(_short(s['dsub_support_url'])) or '—'}",
             f"متن پایین: {_e(_short(s['dsub_footer_text'])) or '—'}",
+            f"دکمه‌ی دلخواه: {_e(_short(s['dsub_custom_btn_title'])) or '—'} → {_e(_short(s['dsub_custom_btn_url'])) or '—'}",
             f"قالب پیش‌فرض: {_e(s['dsub_theme'])} (کاربر خودش هم می‌تواند عوض کند)",
         ]
         rows = [await _toggle_row(k) for k in ("dsub_web_page", "dsub_show_configs", "dsub_show_chart",
@@ -204,6 +207,7 @@ def register(router: Router, db, senior_admin_only, deny_mid, replace_admin_view
         rows.append([_btn(f"🌓 قالب: {s['dsub_theme']}", "adm_dsub_theme")])
         rows += [[_edit_btn("dsub_brand"), _edit_btn("dsub_logo_url")],
                  [_edit_btn("dsub_notice"), _edit_btn("dsub_support_url")],
+                 [_edit_btn("dsub_custom_btn_title"), _edit_btn("dsub_custom_btn_url")],
                  [_edit_btn("dsub_footer_text")],
                  [_btn("⬅️ بازگشت", "adm_dsub")]]
         return "\n".join(lines), _kb(rows)

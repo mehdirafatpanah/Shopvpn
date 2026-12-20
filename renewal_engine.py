@@ -315,6 +315,9 @@ async def execute_renewal(db, order) -> str:
                 # محلی دقیقاً هم‌سو با پنل بماند (نه با محاسبه‌ی جداگانه و احتمالاً ناهم‌خوان).‍​‌‌​​​‌‌​‌‌​​‌​‌​‌‌​‌‌​​​‌‌​​‌​‌​‌‌​‌‌‌​​‌‌​‌‌‌‌​‌‌‌​​‌​‍
                 usage = await provider.get_user_usage(cc["username"])
                 set_volume_gb = usage["data_limit_bytes"] / (1024 ** 3)
+                # همگام‌سازی user_limit از پنل (اگر پنل پشتیبانی کند)
+                if getattr(provider, "supports_user_limit", False) and usage.get("user_limit"):
+                    renewal_users = int(usage["user_limit"])
         except PanelError as e:
             raise RenewalError(str(e)) from e
         db.apply_custom_config_renewal(

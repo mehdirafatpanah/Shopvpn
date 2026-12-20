@@ -71,7 +71,7 @@ def _is_active_code(row: dict, now: datetime) -> bool:
     expires_at = row.get("expires_at")
     if expires_at:
         try:
-            if datetime.fromisoformat(str(expires_at)) <= now:
+            if datetime.fromisoformat(str(expires_at)).replace(tzinfo=None) <= now:
                 return False
         except ValueError:
             return False
@@ -85,7 +85,7 @@ def _hours_left(expires_at, now: datetime):
     if not expires_at:
         return None
     try:
-        delta = datetime.fromisoformat(str(expires_at)) - now
+        delta = datetime.fromisoformat(str(expires_at)).replace(tzinfo=None) - now
     except ValueError:
         return None
     return max(int(delta.total_seconds() // 3600), 0)
@@ -108,7 +108,7 @@ def _deadline_text(expires_at, now: datetime):
     if not expires_at:
         return None
     try:
-        end = datetime.fromisoformat(str(expires_at))
+        end = datetime.fromisoformat(str(expires_at)).replace(tzinfo=None)
     except ValueError:
         return None
     if end <= now:
@@ -200,7 +200,13 @@ def _offer_facts(db) -> dict:
     if db.get_setting("signup_gift_enabled", "0") == "1":
         amount = int(db.get_setting("signup_gift_amount", "0") or 0)
         if amount:
-            offers["signup_gift"] = {"amount_toman": amount, "after_days_without_purchase": int(db.get_setting("signup_gift_delay_days", "3") or 3)}
+            delay_minutes = db.get_signup_gift_delay_minutes()
+            offers["signup_gift"] = {
+                "amount_toman": amount,
+                "after_days_without_purchase": round(delay_minutes / 1440, 2),
+                "after_minutes_without_purchase": delay_minutes,
+                "immediate": delay_minutes <= 0,
+            }
     return offers
 
 

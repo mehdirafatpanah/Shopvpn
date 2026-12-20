@@ -63,6 +63,26 @@ class BronzeCommissionTests(unittest.TestCase):
         self.db.reward_referrer_if_first_purchase(200, 100000)
         self.assertEqual(self.credit(100), 10000)
 
+    def test_customer_links_before_reseller_enabled(self):
+        """مشتری از لینک استفاده می‌کند قبل از فعال‌شدن نماینده، سپس درخواست تایید می‌شود."""
+        # ابتدا: نماینده 100 هنوز فعال نشده‌است، فقط در سیستم موجود است
+        # (قبل از تایید درخواست)
+        self.db.db.execute(
+            "UPDATE users SET inline_reseller_enabled=0 WHERE telegram_id=100"
+        )
+        self.db.db.commit()
+        # مشتری 200 از لینک resref_100 استفاده می‌کند
+        self.db.set_owner_reseller_id(200, 100)
+        # owner_reseller_id باید تنظیم شده‌باشد، حتی اگر نماینده فعال نشده‌باشد
+        user_200 = self.db.get_user(200)
+        self.assertEqual(user_200["owner_reseller_id"], 100)
+        # حالا درخواست تایید می‌شود و نماینده فعال می‌شود
+        self.db.enable_inline_reseller(100, 25)
+        # مشتری خریداری می‌کند
+        self.db.reward_referrer_if_first_purchase(200, 100000)
+        # کمیسیون باید اعمال شده‌باشد
+        self.assertEqual(self.credit(100), 25000)
+
 
 if __name__ == "__main__":
     unittest.main()

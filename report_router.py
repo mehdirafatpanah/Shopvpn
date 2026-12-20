@@ -96,6 +96,7 @@ TOPIC_SPECS = (
     TopicSpec("system", "⚙️ سیستم", "راه‌اندازی مجدد بات و نسخه‌ی در حال اجرا.", "system", COLOR_BLUE, True),
     TopicSpec("backup", "🗄 بکاپ", "نتیجه‌ی بکاپ‌های دوره‌ای و ارسال به مقصدهای جانبی.", "system", COLOR_GREEN, True),
     TopicSpec("nightly", "📊 گزارش شبانه", "خلاصه‌ی فروش و آمار روزانه.", "system", COLOR_GREEN, True),
+    TopicSpec("business_ai", "🤖 هوش مصنوعی", "فعالیت‌های دستیار هوشمند: خطا، تحویل به انسان و رویدادهای مهم.", "system", COLOR_BLUE, True, profiles=("standard",)),
     TopicSpec("other", "📌 سایر", "هر گزارشی که تاپیک اختصاصی ندارد یا تاپیکش غیرفعال شده؛ همیشه فعال.", "system", COLOR_BLUE, locked=True),
 )
 

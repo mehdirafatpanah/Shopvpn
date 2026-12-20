@@ -439,6 +439,26 @@ class DbTests(unittest.TestCase):
         self.db.ds_prune(access_days=-1, usage_days=-1)
         self.assertEqual(self.db.ds_access_stats(0)["total"], 0)
 
+    def test_custom_button(self):
+        s = dict(ds.DSUB_DEFAULTS)
+        self.assertIsNone(ds.custom_button(s))  # پیش‌فرض: بدون دکمه
+        s.update(dsub_custom_btn_title="  کانال   ما ", dsub_custom_btn_url=" https://t.me/chan ")
+        self.assertEqual(ds.custom_button(s), {"t": "کانال ما", "u": "https://t.me/chan"})
+        s["dsub_custom_btn_url"] = "tg://resolve?domain=chan"
+        self.assertEqual(ds.custom_button(s)["u"], "tg://resolve?domain=chan")
+        for bad in ("javascript:alert(1)", "data:text/html,x", "ftp://x.y", "https://a b", "t.me/chan", ""):
+            s["dsub_custom_btn_url"] = bad
+            self.assertIsNone(ds.custom_button(s), bad)
+        s.update(dsub_custom_btn_url="https://x.y", dsub_custom_btn_title="")
+        self.assertIsNone(ds.custom_button(s))  # بدون عنوان = بدون دکمه
+        self.assertIsNotNone(ds.validate_custom_btn_value("dsub_custom_btn_url", "javascript:x"))
+        self.assertIsNone(ds.validate_custom_btn_value("dsub_custom_btn_url", ""))
+        self.assertIsNotNone(ds.validate_custom_btn_value("dsub_custom_btn_title", "x" * 41))
+        cc = {"display_name": "t", "username": "u", "status": "active", "enabled": 1, "duration_days": 30}
+        data = ds.build_page_data(cc, {}, [], dict(s, dsub_custom_btn_title="Go"), "b", "https://s/s/t", None)
+        self.assertEqual(data["btn"], {"t": "Go", "u": "https://x.y"})
+        self.assertIsNone(ds.build_page_data(cc, {}, [], dict(ds.DSUB_DEFAULTS), "b", "https://s/s/t", None)["btn"])
+
     def test_defaults_registered(self):
         for key, value in ds.DSUB_DEFAULTS.items():
             self.assertEqual(self.db.get_setting(key, "__missing__"), value, key)

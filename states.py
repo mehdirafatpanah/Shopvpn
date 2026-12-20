@@ -417,6 +417,10 @@ class AdminSetQrBackground(StatesGroup):
     waiting_photo = State()
 
 
+class AdminSetReferralImage(StatesGroup):
+    waiting_photo = State()
+
+
 class AdminCreateWalletGift(StatesGroup):
     waiting_amount = State()
     waiting_maxuses = State()

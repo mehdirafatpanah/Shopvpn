@@ -733,12 +733,30 @@ def _service_identity(db, link: str, svc: dict) -> tuple:
     return str(cc["username"] or ""), limit
 
 
-async def _send_html(bot: Bot, chat_id: int, text: str) -> None:
+DELIVERY_HOME_CALLBACK = "deliv_home"
+DELIVERY_HOME_LABEL = "🏠 بازگشت به صفحه اصلی"
+
+
+def delivery_home_markup(db=None, user_tg_id: int = None, extra_rows=None) -> InlineKeyboardMarkup:
+    """کیبورد صفحه‌ی تحویل اشتراک: دکمه‌ی «بازگشت به صفحه اصلی» (+ ردیف‌های اضافه‌ی احتمالی بالای آن)."""
+    label = localized(DELIVERY_HOME_LABEL, db, user_tg_id) if db is not None and user_tg_id is not None else DELIVERY_HOME_LABEL
+    rows = [list(r) for r in (extra_rows or [])]
+    rows.append([InlineKeyboardButton(text=label, callback_data=DELIVERY_HOME_CALLBACK)])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def delivery_home_markup_dict(db=None, user_tg_id: int = None) -> dict:
+    """همان دکمه به‌صورت دیکشنری خام Bot API (برای پنل وب که نمونه‌ی aiogram ندارد)."""
+    label = localized(DELIVERY_HOME_LABEL, db, user_tg_id) if db is not None and user_tg_id is not None else DELIVERY_HOME_LABEL
+    return {"inline_keyboard": [[{"text": label, "callback_data": DELIVERY_HOME_CALLBACK}]]}
+
+
+async def _send_html(bot: Bot, chat_id: int, text: str, reply_markup=None) -> None:
     try:
-        await bot.send_message(chat_id, text, parse_mode="HTML")
+        await bot.send_message(chat_id, text, parse_mode="HTML", reply_markup=reply_markup)
     except Exception:
         try:
-            await bot.send_message(chat_id, strip_html(text))
+            await bot.send_message(chat_id, strip_html(text), reply_markup=reply_markup)
         except Exception:
             pass
 
@@ -843,17 +861,28 @@ async def _send_vpn_files(bot: Bot, user_tg_id: int, link: str, db) -> None:
 async def _send_product_extras(bot: Bot, user_tg_id: int, db, order_id, product_name: str) -> None:
     """متن و استیکر اختصاصی محصول (اگر ادمین تعریف کرده باشد)."""
     text, sticker = await asyncio.to_thread(delivery_extras.get_product_delivery_extras, db, order_id)
+    if not text and not sticker:
+        return
     if text:
         text = delivery_extras.render_product_text(text, product_name, order_id)
-        try:
-            await bot.send_message(user_tg_id, text)
-        except Exception:
-            logger.warning("ارسال متن اختصاصی محصول ناموفق بود.", exc_info=True)
-    if sticker:
-        try:
-            await bot.send_sticker(user_tg_id, sticker)
-        except Exception:
-            logger.warning("ارسال استیکر اختصاصی محصول ناموفق بود.", exc_info=True)
+
+    async def _send() -> None:
+        if text:
+            try:
+                await bot.send_message(user_tg_id, text)
+            except Exception:
+                logger.warning("ارسال متن اختصاصی محصول ناموفق بود.", exc_info=True)
+        if sticker:
+            try:
+                await bot.send_sticker(user_tg_id, sticker)
+            except Exception:
+                logger.warning("ارسال استیکر اختصاصی محصول ناموفق بود.", exc_info=True)
+
+    delay = await asyncio.to_thread(delivery_extras.get_product_delivery_delay, db, order_id)
+    if delay > 0:
+        delivery_extras.run_after(delay, _send)  # تحویل کانفیگ معطل نمی‌ماند؛ متن بعد از تأخیر می‌رسد
+    else:
+        await _send()
 
 
 def panel_account_messages(db, order_id, product_name):
@@ -957,35 +986,43 @@ async def deliver_config_to_user(
                     await bot.send_photo(user_tg_id, BufferedInputFile(qr_only, filename="config_qr.png"))
                 except Exception:
                     logger.warning("ارسال QR پیش از پیام ریچ ناموفق بود.", exc_info=True)
-            markup = None
+            copy_rows = []
             sub_url = rich_out.get("sub_url") or ""
             if sub_url and len(sub_url) <= 256:
-                markup = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(
-                    text=localized("📋 کپی لینک اشتراک", db, user_tg_id), copy_text=CopyTextButton(text=sub_url))]])
+                copy_rows = [[InlineKeyboardButton(
+                    text=localized("📋 کپی لینک اشتراک", db, user_tg_id), copy_text=CopyTextButton(text=sub_url))]]
             fallback = caption + "".join("\n\n" + e for e in extras)
             if len(fallback) > 4000:
                 fallback = caption
             else:
                 extras = []
+            # دکمه‌ی «بازگشت به صفحه اصلی» روی آخرین پیامِ همین کانفیگ می‌نشیند (پیام ریچ، یا آخرین پیام لینک‌ها)
+            home_on_rich = not extras
             try:
-                await rich_message.send_rich(bot, db, user_tg_id, html=rich_out["html"], fallback_html=fallback,
-                                             reply_markup=markup, plain_button=True)
+                await rich_message.send_rich(
+                    bot, db, user_tg_id, html=rich_out["html"], fallback_html=fallback,
+                    reply_markup=delivery_home_markup(db, user_tg_id, copy_rows) if home_on_rich
+                    else (InlineKeyboardMarkup(inline_keyboard=copy_rows) if copy_rows else None),
+                    plain_button=True)
             except Exception:
                 logger.warning("ارسال پیام تحویل ریچ و نسخه‌ی کلاسیک آن ناموفق بود.", exc_info=True)
-            for extra in extras:
-                await _send_html(bot, user_tg_id, extra)
+            for e_i, extra in enumerate(extras):
+                await _send_html(bot, user_tg_id, extra,
+                                 reply_markup=delivery_home_markup(db, user_tg_id) if e_i == len(extras) - 1 else None)
             if db is not None:
                 await _send_vpn_files(bot, user_tg_id, link, db)
             continue
 
         # QR هیچ‌وقت به‌خاطر کپشن قالب (HTML نامعتبر/بلند) از دست نمی‌رود: اگر تلگرام کپشن را نپذیرد،
         # عکس بدون کپشن فرستاده می‌شود و متن قالب جداگانه (با fallback متن ساده) می‌آید.
+        home_markup = delivery_home_markup(db, user_tg_id)
         qr_bytes = await qr_bytes_with_fallback(link, db)
         caption_sent = False
         if qr_bytes:
             try:
                 await bot.send_photo(user_tg_id, BufferedInputFile(qr_bytes, filename="config_qr.png"),
-                                     caption=caption, parse_mode="HTML")
+                                     caption=caption, parse_mode="HTML",
+                                     reply_markup=home_markup if not extras else None)
                 caption_sent = True
             except Exception:
                 logger.warning("ارسال QR همراه کپشن ناموفق بود؛ بدون کپشن دوباره ارسال می‌شود.", exc_info=True)
@@ -994,10 +1031,10 @@ async def deliver_config_to_user(
                 except Exception:
                     logger.warning("ارسال QR ناموفق بود.", exc_info=True)
         if not caption_sent:
-            await _send_html(bot, user_tg_id, caption)
+            await _send_html(bot, user_tg_id, caption, reply_markup=home_markup if not extras else None)
 
-        for extra in extras:
-            await _send_html(bot, user_tg_id, extra)
+        for e_i, extra in enumerate(extras):
+            await _send_html(bot, user_tg_id, extra, reply_markup=home_markup if e_i == len(extras) - 1 else None)
 
         if db is not None:
             await _send_vpn_files(bot, user_tg_id, link, db)

@@ -2567,6 +2567,21 @@ def create_user_router(db, is_main_bot: bool = True, bot_manager=None) -> Router
             )
         await call.message.answer(text)
 
+    @router.callback_query(F.data.startswith("wallet_choice:"))
+    async def cb_wallet_choice(call: CallbackQuery, state: FSMContext, bot: Bot):
+        """انتخاب کاربر: استفاده از کیف پول یا رد شدن از آن"""
+        parts = call.data.split(":")
+        choice = parts[1]  # 'use' or 'skip'
+        product_id = int(parts[2])
+        quantity = int(parts[3])
+        
+        if choice == "skip":
+            await state.update_data(skip_wallet=True)
+        else:
+            await state.update_data(skip_wallet=False)
+        
+        await _buy_start(call, state, bot, product_id, quantity)
+
     @router.callback_query(F.data.startswith("buy_start:"))
     async def cb_buy_start(call: CallbackQuery, state: FSMContext, bot: Bot):
         _, product_id, quantity = call.data.split(":")
@@ -2645,6 +2660,9 @@ def create_user_router(db, is_main_bot: bool = True, bot_manager=None) -> Router
         if not product or not product["is_active"]:
             await call.answer(db.get_text("handlers_user.product.currently_unavailable", "این محصول در حال حاضر موجود نیست."), show_alert=True)
             return
+        if await asyncio.to_thread(db.product_buy_blocked, product):
+            await call.answer(tr("⛔️ خرید جدید این محصول در حال حاضر غیرفعال است."), show_alert=True)
+            return
         stock = (await asyncio.to_thread(db.count_available_configs, product_id))
         if product["is_auto_provision"]:
             stock = max(stock, quantity, 999)
@@ -2707,7 +2725,30 @@ def create_user_router(db, is_main_bot: bool = True, bot_manager=None) -> Router
         tier_info = await _tier_info(call.from_user.id, ul.price_for_users(product, users), quantity)
         total_price = tier_info["total_after"]
         price_after_code = max(total_price - discount_amount, 0)
-        plan = await asyncio.to_thread(db.plan_wallet_spend, call.from_user.id, price_after_code, wallet_allowed)
+        
+        # بررسی انتخاب کاربر: استفاده از کیف پول یا نه
+        skip_wallet = data.get("skip_wallet", False)
+        if not skip_wallet and wallet_allowed and price_after_code > 0:
+            wallet_status = await asyncio.to_thread(db.get_wallet_status, call.from_user.id)
+            balance = wallet_status["balance"]
+            if balance > 0:
+                # کاربر موجودی دارد، از او بپرسیم
+                await state.update_data(
+                    wallet_choice_product_id=product_id,
+                    wallet_choice_quantity=quantity,
+                    wallet_choice_config_name=config_name,
+                )
+                text = f"💰 موجودی کیف پول شما: {balance:,} تومان\n\n"
+                text += "چگونه می‌خواهید پرداخت کنید؟"
+                keyboard = InlineKeyboardMarkup(inline_keyboard=[
+                    [InlineKeyboardButton(text="💰 استفاده از کیف پول", callback_data=f"wallet_choice:use:{product_id}:{quantity}")],
+                    [InlineKeyboardButton(text="💳 روش‌های پرداخت (بدون کیف پول)", callback_data=f"wallet_choice:skip:{product_id}:{quantity}")],
+                ])
+                await _safe_edit(call.message, text, reply_markup=keyboard)
+                await call.answer()
+                return
+        
+        plan = await asyncio.to_thread(db.plan_wallet_spend, call.from_user.id, price_after_code, wallet_allowed and not skip_wallet)
         if plan["blocked"]:
             await call.message.answer(plan["message"])
             await call.answer()
@@ -2836,6 +2877,21 @@ def create_user_router(db, is_main_bot: bool = True, bot_manager=None) -> Router
                 await call.answer()
             except Exception:
                 pass
+
+    @router.callback_query(F.data.startswith("wallet_choice_custom:"))
+    async def cb_wallet_choice_custom(call: CallbackQuery, state: FSMContext):
+        """انتخاب کاربر برای کانفیگ سفارشی: استفاده از کیف پول یا نه"""
+        choice = call.data.split(":")[1]  # 'use' or 'skip'
+        data = await state.get_data()
+        duration_days = data.get("wallet_choice_duration_days")
+        
+        if choice == "skip":
+            await state.update_data(skip_wallet=True)
+        else:
+            await state.update_data(skip_wallet=False)
+        
+        await call.answer()
+        await _custom_config_finalize_order(call.message, state, duration_days)
 
     @router.callback_query(F.data == "custom_config_random_username", BuyFlow.waiting_config_name)
     async def cb_buy_random_config_name(call: CallbackQuery, state: FSMContext, bot: Bot):
@@ -3015,6 +3071,22 @@ def create_user_router(db, is_main_bot: bool = True, bot_manager=None) -> Router
     async def cb_go_home(call: CallbackQuery, state: FSMContext):
         await state.clear()
         await call.answer()
+        await _show_main_menu_after_exit(call.message, call.from_user.id)
+
+    @router.callback_query(F.data == "deliv_home")
+    async def cb_delivery_home(call: CallbackQuery, state: FSMContext):
+        """دکمه‌ی «بازگشت به صفحه اصلی» زیر پیام تحویل اشتراک. پیام تحویل (کانفیگ) حذف نمی‌شود و
+        فقط همین دکمه از زیرش برداشته می‌شود؛ منوی اصلی در پیام جدید باز می‌شود. ارسال‌های زمان‌بندی‌شده‌ی
+        تحویل (مثل متن تحویل با تأخیر) مستقل از این دکمه‌اند و لغو/ریست نمی‌شوند."""
+        await state.clear()
+        await call.answer()
+        try:
+            rows = [list(r) for r in (call.message.reply_markup.inline_keyboard if call.message.reply_markup else [])]
+            rows = [r for r in rows if not any(getattr(b, "callback_data", None) == "deliv_home" for b in r)]
+            await call.message.edit_reply_markup(
+                reply_markup=InlineKeyboardMarkup(inline_keyboard=rows) if rows else None)
+        except Exception:
+            pass
         await _show_main_menu_after_exit(call.message, call.from_user.id)
 
     @router.callback_query(F.data == "cancel_flow")
@@ -3352,6 +3424,9 @@ def create_user_router(db, is_main_bot: bool = True, bot_manager=None) -> Router
         if not server or not server["is_active"]:
             await message.answer(db.get_text('handlers_user.auto_e8464426', '⛔️ سرور این پلن در حال حاضر در دسترس نیست. لطفاً بعداً تلاش کنید.'))
             return
+        if not await asyncio.to_thread(db.panel_allows_buy, server["id"]):
+            await message.answer(tr("⛔️ خرید جدید این پلن در حال حاضر غیرفعال است."))
+            return
         if product["pricing_mode"] == "tiered" and not (await asyncio.to_thread(db.get_custom_config_product_tiers, product["id"])):
             await message.answer(db.get_text('handlers_user.auto_881dcc0e', '⚠️ قیمت\u200cگذاری این پلن هنوز توسط ادمین تنظیم نشده. لطفاً با پشتیبانی تماس بگیر.'))
             return
@@ -3610,13 +3685,38 @@ def create_user_router(db, is_main_bot: bool = True, bot_manager=None) -> Router
         price = tier_info["total_after"]
         allowed_methods = await asyncio.to_thread(db.get_effective_custom_config_payment_methods, product_id)
         wallet_allowed = allowed_methods is None or "wallet" in allowed_methods
-        plan = await asyncio.to_thread(db.plan_wallet_spend, message.from_user.id, price, wallet_allowed)
+        
+        # بررسی انتخاب کاربر: استفاده از کیف پول یا نه
+        skip_wallet = data.get("skip_wallet", False)
+        if not skip_wallet and wallet_allowed and price > 0:
+            wallet_status = await asyncio.to_thread(db.get_wallet_status, message.from_user.id)
+            balance = wallet_status["balance"]
+            if balance > 0:
+                # کاربر موجودی دارد، از او بپرسیم
+                await state.update_data(
+                    wallet_choice_custom_config=True,
+                    wallet_choice_duration_days=duration_days,
+                )
+                text = f"💰 موجودی کیف پول شما: {balance:,} تومان\n\n"
+                text += "چگونه می‌خواهید پرداخت کنید؟"
+                keyboard = InlineKeyboardMarkup(inline_keyboard=[
+                    [InlineKeyboardButton(text="💰 استفاده از کیف پول", callback_data="wallet_choice_custom:use")],
+                    [InlineKeyboardButton(text="💳 روش‌های پرداخت (بدون کیف پول)", callback_data="wallet_choice_custom:skip")],
+                ])
+                await message.answer(text, reply_markup=keyboard)
+                return
+        
+        plan = await asyncio.to_thread(db.plan_wallet_spend, message.from_user.id, price, wallet_allowed and not skip_wallet)
         if plan["blocked"]:
             await message.answer(plan["message"])
             await state.clear()
             return
         wallet_used = plan["wallet_used"]
 
+        if not await asyncio.to_thread(db.panel_allows_buy, server["id"]):
+            await message.answer(tr("⛔️ خرید جدید روی این پنل در حال حاضر غیرفعال است."))
+            await state.clear()
+            return
         capacity_ok = await asyncio.to_thread(db.panel_has_capacity, server["id"], 1)
         if not capacity_ok:
             cap = await asyncio.to_thread(db.get_panel_capacity_info, server["id"])
@@ -4999,6 +5099,7 @@ def create_user_router(db, is_main_bot: bool = True, bot_manager=None) -> Router
             "is_invoiceable": bool(cc["order_id"]),
             "can_add_users": ul.service_upgrade_info(db, cc) is not None,
             "is_payg": bool(item.get("payg")),
+            "can_renew": not db.custom_config_renew_blocked(cc),
         }
 
     def _is_test_item(item) -> bool:
@@ -5025,7 +5126,12 @@ def create_user_router(db, is_main_bot: bool = True, bot_manager=None) -> Router
             logging.getLogger("handlers_user").exception("ساخت لینک نمایشی سرویس ناموفق بود؛ لینک اصلی نمایش داده می‌شود.")
             return link
 
+    def _item_single_blocked(item) -> bool:
+        return item["kind"] == "custom" and db.custom_config_single_blocked(item["custom"])
+
     def _item_has_individual_links(item) -> bool:
+        if _item_single_blocked(item):
+            return False
         link = _item_sub_link(item)
         return str(link).startswith(("http://", "https://"))
 
@@ -5240,10 +5346,13 @@ def create_user_router(db, is_main_bot: bool = True, bot_manager=None) -> Router
         items = _my_orders_items(user_tg_id)
         if not items:
             text = "شما تاکنون سفارشی ثبت نکرده‌اید."
+            # دکمه‌ی «بازگشت به صفحه اصلی» (همان callback آیتم ۲۹؛ دکمه را برمی‌دارد و منوی اصلی را باز می‌کند)
+            empty_kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(
+                text=tr("🏠 بازگشت به صفحه اصلی"), callback_data="deliv_home")]])
             if edit:
-                await _safe_edit(target, text)
+                await _safe_edit(target, text, reply_markup=empty_kb)
             else:
-                await target.answer(text)
+                await target.answer(text, reply_markup=empty_kb)
             return
         text = "📦 سفارش‌ها و کانفیگ‌های شما\n\nیکی از موارد زیر را برای مشاهده‌ی جزئیات انتخاب کنید:"
         markup = kb.my_orders_menu_kb(items, db)
@@ -5709,6 +5818,9 @@ def create_user_router(db, is_main_bot: bool = True, bot_manager=None) -> Router
         item = _find_my_orders_item(call.from_user.id, cb_id)
         if not item:
             await call.answer(db.get_text('handlers_user.auto_848eae5d', 'این مورد یافت نشد (شاید قبلاً حذف شده).'), show_alert=True)
+            return
+        if _item_single_blocked(item):
+            await call.answer(tr("این قابلیت برای پنل این سرویس غیرفعال است."), show_alert=True)
             return
         link = _item_sub_link(item)
         if not link.startswith(("http://", "https://")):
@@ -6453,7 +6565,39 @@ def create_user_router(db, is_main_bot: bool = True, bot_manager=None) -> Router
         edit_fn(text, **kw) پیام اصلی (وضعیت/انتخاب پرداخت) را نشان می‌دهد؛
         send_fn(text, **kw) همیشه یک پیام تازه می‌فرستد (کارت جزئیات سرویس پس از موفقیت)."""
         price_after_code = max(price - discount_amount, 0)
-        plan = await asyncio.to_thread(db.plan_wallet_spend, user_tg_id, price_after_code)
+        if target_kind == "custom":
+            blocked_cc = await asyncio.to_thread(db.get_custom_config_owned, target_id, user_tg_id)
+            if blocked_cc and await asyncio.to_thread(db.custom_config_renew_blocked, blocked_cc):
+                await edit_fn(tr("⛔️ تمدید سرویس‌های این پنل در حال حاضر غیرفعال است."))
+                return
+        
+        # بررسی انتخاب کاربر: استفاده از کیف پول یا نه
+        data = await state.get_data()
+        skip_wallet = data.get("skip_wallet", False)
+        if not skip_wallet and price_after_code > 0:
+            wallet_status = await asyncio.to_thread(db.get_wallet_status, user_tg_id)
+            balance = wallet_status["balance"]
+            if balance > 0:
+                # کاربر موجودی دارد، از او بپرسیم
+                await state.update_data(
+                    wallet_choice_renewal=True,
+                    renewal_params={
+                        "cb_id": cb_id, "mode": mode, "target_kind": target_kind, "target_id": target_id,
+                        "add_volume": add_volume, "add_days": add_days, "price": price, "summary_label": summary_label,
+                        "user_limit": user_limit, "discount_code_id": discount_code_id, "discount_amount": discount_amount,
+                        "carry_volume": carry_volume, "carry_time": carry_time, "tier_discount_amount": tier_discount_amount,
+                    }
+                )
+                text = f"💰 موجودی کیف پول شما: {balance:,} تومان\n\n"
+                text += "چگونه می‌خواهید پرداخت کنید؟"
+                keyboard = InlineKeyboardMarkup(inline_keyboard=[
+                    [InlineKeyboardButton(text="💰 استفاده از کیف پول", callback_data="wallet_choice_renewal:use")],
+                    [InlineKeyboardButton(text="💳 روش‌های پرداخت (بدون کیف پول)", callback_data="wallet_choice_renewal:skip")],
+                ])
+                await edit_fn(text, reply_markup=keyboard)
+                return
+        
+        plan = await asyncio.to_thread(db.plan_wallet_spend, user_tg_id, price_after_code, not skip_wallet)
         if plan["blocked"]:
             await edit_fn(plan["message"])
             return
@@ -6544,6 +6688,35 @@ def create_user_router(db, is_main_bot: bool = True, bot_manager=None) -> Router
                 "اگر مبلغی از کیف پول شما کسر شده بود، به‌طور کامل بازگردانده شد. لطفاً دوباره تلاش کنید یا با پشتیبانی تماس بگیرید."
             )
 
+    @router.callback_query(F.data.startswith("wallet_choice_renewal:"))
+    async def cb_wallet_choice_renewal(call: CallbackQuery, state: FSMContext, bot: Bot):
+        """انتخاب کاربر برای تمدید: استفاده از کیف پول یا نه"""
+        choice = call.data.split(":")[1]  # 'use' or 'skip'
+        data = await state.get_data()
+        params = data.get("renewal_params", {})
+        
+        if choice == "skip":
+            await state.update_data(skip_wallet=True)
+        else:
+            await state.update_data(skip_wallet=False)
+        
+        await call.answer()
+        await _process_renewal_order(
+            call.from_user.id,
+            params["cb_id"], params["mode"], params["target_kind"], params["target_id"],
+            params["add_volume"], params["add_days"], params["price"], params["summary_label"],
+            state,
+            lambda text, **kw: _safe_edit(call.message, text, **kw),
+            lambda text, **kw: call.message.answer(text, **kw),
+            bot,
+            params.get("user_limit"),
+            params.get("discount_code_id"),
+            params.get("discount_amount", 0),
+            params.get("carry_volume"),
+            params.get("carry_time"),
+            params.get("tier_discount_amount", 0),
+        )
+
     @router.callback_query(F.data.startswith("svc_renew:"))
     async def cb_service_renew_start(call: CallbackQuery, state: FSMContext):
         _, mode, cb_id = call.data.split(":", 2)
@@ -6554,6 +6727,9 @@ def create_user_router(db, is_main_bot: bool = True, bot_manager=None) -> Router
         item = _find_my_orders_item(call.from_user.id, cb_id)
         if not item or item["kind"] not in ("config", "custom", "ssh"):
             await call.answer(db.get_text('handlers_user.auto_6bf10f8b', 'این مورد یافت نشد.'), show_alert=True)
+            return
+        if item["kind"] == "custom" and await asyncio.to_thread(db.custom_config_renew_blocked, item["custom"]):
+            await call.answer(tr("⛔️ تمدید سرویس‌های این پنل در حال حاضر غیرفعال است."), show_alert=True)
             return
         if item["kind"] == "ssh":
             account = item["ssh_account"]
@@ -6713,10 +6889,27 @@ def create_user_router(db, is_main_bot: bool = True, bot_manager=None) -> Router
             add_volume, add_days, price, summary_label, state, edit_fn, send_fn, message.bot,
         )
 
+    async def _item_with_panel_users(user_tg_id: int, cb_id: str):
+        """مثل _find_my_orders_item، ولی تعداد کاربر همزمان سرویس اول از خود پنل خوانده می‌شود
+        (اگر ادمین مستقیم روی پنل عوضش کرده باشد)؛ هر خطا = همان مقدار ذخیره‌شده."""
+        item = _find_my_orders_item(user_tg_id, cb_id)
+        if not item or item.get("kind") != "custom":
+            return item
+        cc = item["custom"]
+        try:
+            server = await asyncio.to_thread(db.get_panel_server, cc["panel_server_id"]) if cc["panel_server_id"] else None
+            if server and server["is_active"]:
+                usage = await asyncio.wait_for(get_provider(server).get_user_usage(cc["username"]), timeout=8)
+                if await asyncio.to_thread(db.sync_custom_config_from_panel, cc["id"], usage):
+                    item = _find_my_orders_item(user_tg_id, cb_id) or item
+        except Exception:
+            logging.getLogger("handlers_user").debug("هم‌سازی تعداد کاربر «%s» با پنل ناموفق بود.", cc["username"], exc_info=True)
+        return item
+
     @router.callback_query(F.data.startswith("svc_users:"))
     async def cb_service_users(call: CallbackQuery, state: FSMContext):
         cb_id = call.data.split(":", 1)[1]
-        item = _find_my_orders_item(call.from_user.id, cb_id)
+        item = await _item_with_panel_users(call.from_user.id, cb_id)
         info = ul.service_upgrade_info(db, item["custom"]) if item and item["kind"] == "custom" else None
         if not info:
             await call.answer(db.get_text('handlers_user.auto_66ddb16b', 'افزایش کاربر برای این سرویس در دسترس نیست.'), show_alert=True)
@@ -6741,7 +6934,7 @@ def create_user_router(db, is_main_bot: bool = True, bot_manager=None) -> Router
             await call.answer(db.get_text('handlers_user.auto_ec3a51ff', 'درخواست نامعتبر است.'), show_alert=True)
             return
         user_tg_id = call.from_user.id
-        item = _find_my_orders_item(user_tg_id, cb_id)
+        item = await _item_with_panel_users(user_tg_id, cb_id)
         info = ul.service_upgrade_info(db, item["custom"]) if item and item["kind"] == "custom" else None
         if not info or not info["current"] < users <= info["max_users"]:
             await call.answer(db.get_text('handlers_user.auto_f4122f85', 'این گزینه در دسترس نیست.'), show_alert=True)
@@ -7339,6 +7532,16 @@ def create_user_router(db, is_main_bot: bool = True, bot_manager=None) -> Router
         markup = kb.referral_share_kb(link)
         if full_access_bot and season_logic.enabled(db):
             markup.inline_keyboard.append([InlineKeyboardButton(text=tr("🏆 فصل رقابتی"), callback_data="season_view")])
+        # اگر ادمین تصویر پیام دعوت تعیین کرده باشد: تصویر + لینک رفرال همین کاربر در یک پیام (قابل‌فوروارد)
+        try:
+            import referral_image
+            if referral_image.has_image():
+                await message.answer_photo(
+                    BufferedInputFile(await asyncio.to_thread(referral_image.read_image), filename="invite.jpg"),
+                    caption=referral_image.build_caption(link),
+                )
+        except Exception:
+            logger.warning("ارسال تصویر پیام دعوت رفرال ناموفق بود.", exc_info=True)
         await message.answer(
             "\n".join(lines),
             reply_markup=markup,
@@ -9781,6 +9984,9 @@ def create_user_router(db, is_main_bot: bool = True, bot_manager=None) -> Router
         if not product or not product["is_active"]:
             await message.answer(db.get_text('handlers_user.auto_28235c65', '⛔️ این محصول دیگر موجود نیست.'))
             return
+        if await asyncio.to_thread(db.product_buy_blocked, product):
+            await message.answer(tr("⛔️ خرید جدید این محصول در حال حاضر غیرفعال است."))
+            return
         stock = None if product["is_auto_provision"] else await asyncio.to_thread(db.count_available_configs, product_id)
         if stock is not None and stock < quantity:
             await message.answer(db.get_text('handlers_user.auto_4f213ab0', '⛔️ موجودی این محصول در حال حاضر کافی نیست.'))
@@ -9993,6 +10199,9 @@ def create_user_router(db, is_main_bot: bool = True, bot_manager=None) -> Router
         item = _find_my_orders_item(user_id, service_id)
         if not item:
             await message.answer(db.get_text('handlers_user.auto_e6ba8f93', '⛔️ این سرویس دیگر یافت نشد.'))
+            return
+        if _item_single_blocked(item):
+            await message.answer(tr("⛔️ کانفیگ تکی برای پنل این سرویس غیرفعال است."))
             return
         link = _item_sub_link(item)
         if not link.startswith(("http://", "https://")):

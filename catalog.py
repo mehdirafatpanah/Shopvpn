@@ -1507,7 +1507,7 @@ class CatalogMixin:
             base = now
             if current_expires_at:
                 try:
-                    current_dt = datetime.fromisoformat(current_expires_at)
+                    current_dt = datetime.fromisoformat(current_expires_at).replace(tzinfo=None)
                     if current_dt > now:
                         base = current_dt
                 except ValueError:
@@ -1549,7 +1549,7 @@ class CatalogMixin:
             base = now
             if row["expires_at"]:
                 try:
-                    current_dt = datetime.fromisoformat(row["expires_at"])
+                    current_dt = datetime.fromisoformat(row["expires_at"]).replace(tzinfo=None)
                     if current_dt > now:
                         base = current_dt
                 except ValueError:

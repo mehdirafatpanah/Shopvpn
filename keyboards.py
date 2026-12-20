@@ -691,10 +691,19 @@ def service_inquiry_card_kb(cb_id: str, fields: list) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
+def _panel_flag_on(server, key: str) -> bool:
+    try:
+        value = server[key]
+    except (KeyError, IndexError):
+        return True
+    return True if value is None else bool(value)
+
+
 def service_detail_kb(db, cb_id: str, kind: str, deletable: bool, show_links: bool = False,
                        enabled: bool = True, auto_renew: bool = False, is_test: bool = False,
                        can_add_users: bool = False, is_invoiceable: bool = False,
-                       is_gift: bool = False, is_payg: bool = False) -> InlineKeyboardMarkup:
+                       is_gift: bool = False, is_payg: bool = False,
+                       can_renew: bool = True) -> InlineKeyboardMarkup:
     """دکمه‌های صفحه‌ی جزئیات یک سرویس.
     kind == 'custom' (کاربر واقعی روی پنل): هر سه نوع تمدید + قطع دسترسی +
     بروزرسانی + کیوآر + فعال/غیرفعال + تغییر نام + تمدید خودکار + انتقال +
@@ -731,11 +740,11 @@ def service_detail_kb(db, cb_id: str, kind: str, deletable: bool, show_links: bo
             add("svc_rename", "✏️ تغییر نام کانفیگ", f"svc_rename:{cb_id}")
         add("svc_disruption", "⚠️ گزارش اختلال", f"svc_disruption:{cb_id}")
     elif kind == "custom" and not is_test:
-        if on("svc_show_renew_full"):
+        if can_renew and on("svc_show_renew_full"):
             add("svc_renew_full", "🛠 تمدید کامل سرویس", f"svc_renew:full:{cb_id}")
-        if on("svc_show_renew_volume"):
+        if can_renew and on("svc_show_renew_volume"):
             add("svc_renew_volume", "🔋 تمدید حجم سرویس", f"svc_renew:volume:{cb_id}")
-        if on("svc_show_renew_time"):
+        if can_renew and on("svc_show_renew_time"):
             add("svc_renew_time", "⏱ تمدید زمان سرویس", f"svc_renew:time:{cb_id}")
         if can_add_users:
             add("svc_add_users", "👥 افزایش تعداد کاربر", f"svc_users:{cb_id}")
@@ -4742,9 +4751,21 @@ def referral_settings_kb(db) -> InlineKeyboardMarkup:
         [InlineKeyboardButton(text=tr("✏️ تغییر سقف تعداد شارژها (۰=نامحدود)"), callback_data="adm_referral_topup_max_edit")],
         [InlineKeyboardButton(text=tr("✏️ تغییر حداقل مبلغ شارژ (۰=بدون حداقل)"), callback_data="adm_referral_topup_min_edit")],
 
+        [InlineKeyboardButton(text=tr("🖼 تصویر پیام دعوت"), callback_data="noop")],
+        [InlineKeyboardButton(
+            text=tr("✅ تصویر تنظیم شده" if _referral_image_exists() else "تصویری تنظیم نشده"), callback_data="noop")],
+        [InlineKeyboardButton(text=tr("📤 آپلود/تغییر تصویر"), callback_data="adm_referral_image_upload")],
+        *([[InlineKeyboardButton(text=tr("🗑 حذف تصویر"), callback_data="adm_referral_image_remove")]]
+          if _referral_image_exists() else []),
+
         [InlineKeyboardButton(text=tr("⬅️ بازگشت"), callback_data="adm_cat:marketing")],
     ]
     return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def _referral_image_exists() -> bool:
+    import referral_image
+    return referral_image.has_image()
 
 
 def referral_freeconfig_product_kb(db) -> InlineKeyboardMarkup:
@@ -4762,12 +4783,14 @@ def signup_gift_settings_kb(db) -> InlineKeyboardMarkup:
     enabled = db.get_setting("signup_gift_enabled", "0") == "1"
     toggle_text = "🔴 غیرفعال کردن هدیه‌ی عضویت" if enabled else "🟢 فعال کردن هدیه‌ی عضویت"
     amount = db.get_setting("signup_gift_amount", "0")
-    delay_days = db.get_setting("signup_gift_delay_days", "3")
+    from signup_gift import format_delay as _sg_format_delay
+    delay_text = _sg_format_delay(db.get_signup_gift_delay_minutes())
     rows = [
-        [InlineKeyboardButton(text=tr(f"مبلغ: {amount} تومان | بعد از {delay_days} روز بدون خرید"), callback_data="noop")],
+        [InlineKeyboardButton(text=tr(f"مبلغ: {amount} تومان | {delay_text}"), callback_data="noop")],
         [InlineKeyboardButton(text=toggle_text, callback_data="adm_signup_gift_toggle")],
         [InlineKeyboardButton(text=tr("✏️ تغییر مبلغ هدیه"), callback_data="adm_signup_gift_amount_edit")],
-        [InlineKeyboardButton(text=tr("✏️ تغییر مدت انتظار (روز)"), callback_data="adm_signup_gift_delay_edit")],
+        [InlineKeyboardButton(text=tr("⏱ تغییر زمان هدیه (روز / ساعت / دقیقه)"), callback_data="adm_signup_gift_delay_edit")],
+        [InlineKeyboardButton(text=tr("⚡ هدیه بلافاصله بعد از عضویت"), callback_data="adm_signup_gift_delay_now")],
         [InlineKeyboardButton(text=tr("⬅️ بازگشت"), callback_data="adm_cat:marketing")],
     ]
     return InlineKeyboardMarkup(inline_keyboard=rows)
@@ -5333,12 +5356,18 @@ def panel_server_view_kb(server) -> InlineKeyboardMarkup:
     if server["panel_type"] == "pasarguard":
         rows.append([InlineKeyboardButton(text=tr("📊 آمار کامل پنل"), callback_data=f"adm_panel_server_stats:{server['id']}")])
     proxy_text = f"🧦 پروکسی ساکس: {'فعال' if server['socks_proxy'] else 'خاموش'}"
+    if server["panel_type"] == "wui":
+        _zip_on = bool(int((server["wui_send_zip"] if "wui_send_zip" in server.keys() else 0) or 0))
+        rows.append([InlineKeyboardButton(text=tr(f"📦 ارسال فایل ZIP: {'🟢 روشن' if _zip_on else '🔴 خاموش (فایل‌ها جدا)'}"), callback_data=f"adm_panel_server_flag:zip:{server['id']}")])
     rows += [
         [InlineKeyboardButton(text=proxy_text, callback_data=f"adm_panel_server_socks:{server['id']}")],
         [InlineKeyboardButton(text=custom_text, callback_data=f"adm_panel_server_usage:custom:{server['id']}")],
         [InlineKeyboardButton(text=test_text, callback_data=f"adm_panel_server_usage:test:{server['id']}")],
         [InlineKeyboardButton(text=reseller_text, callback_data=f"adm_panel_server_usage:reseller:{server['id']}")],
         [InlineKeyboardButton(text=tr(f"📍 مقصد انتقال: {'🟢 فعال' if server['allow_transfer_target'] else '🔴 خاموش'}"), callback_data=f"adm_panel_server_transfer_target:{server['id']}")],
+        [InlineKeyboardButton(text=tr(f"🛒 خرید جدید: {'🟢 فعال' if _panel_flag_on(server, 'allow_buy') else '🔴 خاموش'}"), callback_data=f"adm_panel_server_flag:buy:{server['id']}")],
+        [InlineKeyboardButton(text=tr(f"🔄 تمدید: {'🟢 فعال' if _panel_flag_on(server, 'allow_renew') else '🔴 خاموش'}"), callback_data=f"adm_panel_server_flag:renew:{server['id']}")],
+        [InlineKeyboardButton(text=tr(f"📋 کانفیگ تکی: {'🟢 فعال' if _panel_flag_on(server, 'allow_single_config') else '🔴 خاموش'}"), callback_data=f"adm_panel_server_flag:single:{server['id']}")],
         [InlineKeyboardButton(text=tr(f"💰 هزینه تغییر لوکیشن: {int(server['transfer_price'] or 0):,} تومان"), callback_data=f"adm_panel_server_transfer:{server['id']}")],
         [InlineKeyboardButton(text=tr("🏷 نام‌گذاری اکانت‌ها: ") + tr(account_naming.mode_label(account_naming.server_mode(server))), callback_data=f"adm_pnaming:{server['id']}")],
         [InlineKeyboardButton(text=toggle_text, callback_data=f"adm_panel_server_toggle:{server['id']}")],

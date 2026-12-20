@@ -33,6 +33,11 @@ class BlockedUserMiddleware(BaseMiddleware):
         if not user:
             return await handler(event, data)
 
+        # رویداد ساخته‌ی بات (مثلاً پیام سرویسی پین) هرگز «کاربر» نیست؛ نه ثبت می‌شود
+        # و نه بلاک/قوانین/ضداسپم رویش اعمال می‌شود.
+        if getattr(user, "is_bot", False):
+            return None
+
         # ثبت/به‌روزرسانی کاربر باید همینجا (اولین میدلور، قبل از هر بلاک‌کننده‌ای
         # مثل ForceJoinMiddleware) انجام شود، نه فقط داخل cmd_start. قبلاً فقط
         # cmd_start این کار را می‌کرد؛ یعنی وقتی عضویت اجباری فعال بود و کاربر

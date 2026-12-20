@@ -23,6 +23,7 @@ VPN_FILES_SETTING_KEY = "deliver_vpn_files_enabled"
 # نوع‌هایی از فایل W-UI که فایل کانفیگ محسوب می‌شوند (بقیه مثل other ارسال نمی‌شوند)
 _WUI_FILE_KINDS = {"wireguard": "WireGuard", "amneziawg": "AmneziaWG", "openvpn": "OpenVPN"}
 MAX_FILES_PER_SERVICE = 20
+MAX_ZIP_BYTES = 4 * 1024 * 1024  # سقف فایل ZIP کانفیگ‌های W-UI (هم‌اندازه‌ی سقف provider)
 MAX_FILE_BYTES = 200 * 1024  # فایل کانفیگ چند کیلوبایت است؛ سقف برای جلوگیری از ارسال محتوای غیرعادی
 
 
@@ -33,6 +34,14 @@ def vpn_files_enabled(db) -> bool:
         return db.get_setting(VPN_FILES_SETTING_KEY, "1") != "0"
     except Exception:
         return True
+
+
+def wui_send_zip(server) -> bool:
+    """گزینه‌ی پنل W-UI: روشن = زیپ کانفیگ‌ها همان‌طور که هست ارسال شود؛ خاموش (پیش‌فرض) = فایل‌ها از زیپ بیرون آورده و جدا ارسال شوند."""
+    try:
+        return bool(int(server["wui_send_zip"] or 0))
+    except (KeyError, IndexError, TypeError, ValueError):
+        return False
 
 
 def _row_get(row, key, default=None):
@@ -60,6 +69,39 @@ def get_product_delivery_extras(db, order_id) -> tuple:
     except Exception:
         logger.debug("خواندن متن/استیکر تحویل محصول ناموفق بود.", exc_info=True)
         return "", ""
+
+
+DELIVERY_TEXT_DELAY_MAX = 60  # ثانیه
+_bg_tasks = set()
+
+
+def get_product_delivery_delay(db, order_id) -> int:
+    """تأخیر (ثانیه) ارسال متن/استیکر اختصاصی محصول این سفارش؛ ۰ تا ۶۰، پیش‌فرض ۰ (فوری)."""
+    if db is None or not order_id:
+        return 0
+    try:
+        order = db.get_order(int(order_id))
+        product_id = _row_get(order, "product_id") if order else None
+        product = db.get_product(int(product_id)) if product_id else None
+        value = int(_row_get(product, "delivery_text_delay", 0) or 0) if product else 0
+        return max(0, min(DELIVERY_TEXT_DELAY_MAX, value))
+    except Exception:
+        logger.debug("خواندن تأخیر ارسال متن تحویل محصول ناموفق بود.", exc_info=True)
+        return 0
+
+
+def run_after(delay: int, coro_factory) -> None:
+    """coro_factory() را پس از delay ثانیه در پس‌زمینه اجرا می‌کند تا تحویل اصلی سفارش معطل نماند.
+    خطاها فقط لاگ می‌شوند (هرگز استثنا بالا نمی‌دهد)."""
+    async def _runner():
+        try:
+            await asyncio.sleep(delay)
+            await coro_factory()
+        except Exception:
+            logger.warning("ارسال تأخیری متن تحویل محصول ناموفق بود.", exc_info=True)
+    task = asyncio.get_running_loop().create_task(_runner())
+    _bg_tasks.add(task)  # نگه‌داشتن ارجاع تا task زودتر جمع نشود
+    task.add_done_callback(_bg_tasks.discard)
 
 
 def render_product_text(text: str, product_name: str = "", order_id=None) -> str:
@@ -120,21 +162,31 @@ async def collect_vpn_files(db, link: str) -> list:
             server = panel_resync._effective_server(server, cc)
             await panel_resync.heal_config(db, cc)
             provider = get_provider(server)
-            files = await provider.get_config_files(cc["username"])
-            for f in files:
-                label = _WUI_FILE_KINDS.get(f.get("kind"))
-                if not label:
-                    continue
-                out.append({"filename": _safe_filename(f.get("filename"), "config"),
-                            "content": str(f.get("text") or "").encode("utf-8"),
-                            "label": f"{str(f.get('filename') or '').rsplit('.', 1)[0]} ({label})"})
+            if wui_send_zip(server):
+                # ادمین «ارسال فایل ZIP» را برای این پنل روشن کرده: همان زیپ پنل، بدون بازکردن
+                raw_zip = await provider.get_config_zip(cc["username"])
+                if raw_zip and len(raw_zip) <= MAX_ZIP_BYTES:
+                    out.append({"filename": _safe_filename(f"{cc['username']}-configs.zip", "configs.zip"),
+                                "content": raw_zip, "label": "📦 ZIP کانفیگ‌ها (WireGuard / OpenVPN)", "is_zip": True})
+            else:
+                files = await provider.get_config_files(cc["username"])
+                for f in files:
+                    label = _WUI_FILE_KINDS.get(f.get("kind"))
+                    if not label:
+                        continue
+                    out.append({"filename": _safe_filename(f.get("filename"), "config"),
+                                "content": str(f.get("text") or "").encode("utf-8"),
+                                "label": f"{str(f.get('filename') or '').rsplit('.', 1)[0]} ({label})"})
     except Exception:
         logger.warning("دریافت فایل‌های کانفیگ از پنل (W-UI / Doctor DNS) ناموفق بود.", exc_info=True)
 
     # حذف فایل خالی/عجیب، یکتاسازی نام فایل، سقف تعداد
     final, seen = [], {}
     for f in out:
-        if not f["content"].strip() or len(f["content"]) > MAX_FILE_BYTES:
+        if f.get("is_zip"):
+            if not f["content"]:
+                continue
+        elif not f["content"].strip() or len(f["content"]) > MAX_FILE_BYTES:
             continue
         name = f["filename"]
         if name in seen:

@@ -147,6 +147,7 @@ from states import (
     AdminEditPostDeliveryText,
     AdminEditTestDeliveryText,
     AdminSetQrBackground,
+    AdminSetReferralImage,
     AdminReplyFlow,
     AdminTicketReplyFlow,
     AdminCommissionResellerFlow,
@@ -1919,7 +1920,7 @@ def create_admin_router(db, is_main_bot: bool = True, bot_manager=None) -> Route
         exp = product["discount_expires_at"] if "discount_expires_at" in keys else None
         if exp:
             try:
-                left = datetime.fromisoformat(str(exp)) - datetime.utcnow()
+                left = datetime.fromisoformat(str(exp)).replace(tzinfo=None) - datetime.utcnow()
                 secs = max(int(left.total_seconds()), 0)
                 parts.append(f"⏳ باقی‌مانده: {secs // 86400} روز و {(secs % 86400) // 3600} ساعت")
             except Exception:
@@ -6305,6 +6306,68 @@ def create_admin_router(db, is_main_bot: bool = True, bot_manager=None) -> Route
         await replace_admin_view(call, tr("🤝 تنظیمات زیرمجموعه‌گیری:"), reply_markup=kb.referral_settings_kb(db))
         await call.answer()
 
+    @router.callback_query(F.data == "adm_referral_image_upload")
+    async def cb_admin_referral_image_upload(call: CallbackQuery, state: FSMContext):
+        if not senior_admin_only(call.from_user.id):
+            return await deny_mid(call)
+        await state.set_state(AdminSetReferralImage.waiting_photo)
+        await safe_edit(
+            call,
+            "🖼 تصویر پیام دعوت\n\nربات هنگام نمایش پیام دعوت، این تصویر را همراه لینک رفرال خودِ کاربر می‌فرستد "
+            "تا کاربر هر دو را با هم اشتراک بگذارد.\n\n📎 حالا تصویر را (به‌صورت عکس یا فایل تصویری) بفرست.\n"
+            "برای انصراف، «لغو» را بفرست.",
+            reply_markup=kb.admin_back_kb("adm_referral_settings"),
+        )
+        await call.answer()
+
+    @router.message(AdminSetReferralImage.waiting_photo, F.text)
+    async def on_referral_image_cancel(message: Message, state: FSMContext):
+        if message.text.strip() in ("لغو", "/لغو", "-", "cancel"):
+            await state.clear()
+            await message.answer(tr("❌ لغو شد."), reply_markup=kb.referral_settings_kb(db))
+            return
+        await message.answer(tr("📎 لطفاً یک تصویر (عکس یا فایل تصویری) بفرست، یا برای انصراف «لغو» را بفرست."))
+
+    @router.message(AdminSetReferralImage.waiting_photo, F.photo | F.document)
+    async def on_referral_image_photo(message: Message, state: FSMContext):
+        import io
+        import referral_image
+        if not senior_admin_only(message.from_user.id):
+            await state.clear()
+            return
+        if message.document:
+            if not (message.document.mime_type or "").startswith("image/"):
+                await message.answer(tr("❌ فایل ارسالی تصویر نیست. یک عکس یا فایل تصویری (JPG/PNG) بفرست."))
+                return
+            file_id = message.document.file_id
+        else:
+            file_id = message.photo[-1].file_id
+        try:
+            file = await message.bot.get_file(file_id)
+            buf = io.BytesIO()
+            await message.bot.download_file(file.file_path, destination=buf)
+            await asyncio.to_thread(referral_image.save_image_bytes, buf.getvalue())
+        except ValueError as exc:
+            await message.answer("❌ " + str(exc))
+            return
+        except Exception:
+            await message.answer(tr("❌ پردازش تصویر ناموفق بود. لطفاً یک فایل تصویری سالم (JPG/PNG) بفرست."))
+            return
+        await state.clear()
+        await asyncio.to_thread(db.log_admin_action, message.from_user.id, "referral_image_change", "تصویر پیام دعوت رفرال تغییر کرد.")
+        await message.answer(tr("✅ تصویر پیام دعوت ذخیره شد."))
+        await message.answer(db.get_text('handlers_admin.auto_d33a70fe', '🤝 تنظیمات زیرمجموعه\u200cگیری:'), reply_markup=kb.referral_settings_kb(db))
+
+    @router.callback_query(F.data == "adm_referral_image_remove")
+    async def cb_admin_referral_image_remove(call: CallbackQuery):
+        if not senior_admin_only(call.from_user.id):
+            return await deny_mid(call)
+        import referral_image
+        await asyncio.to_thread(referral_image.remove_image)
+        await asyncio.to_thread(db.log_admin_action, call.from_user.id, "referral_image_remove", "تصویر پیام دعوت رفرال حذف شد.")
+        await safe_edit(call, db.get_text('handlers_admin.auto_d33a70fe', '🤝 تنظیمات زیرمجموعه\u200cگیری:'), reply_markup=kb.referral_settings_kb(db))
+        await call.answer(tr("حذف شد."))
+
     @router.callback_query(F.data == "adm_referral_master_toggle")
     async def cb_admin_referral_master_toggle(call: CallbackQuery):
         if not senior_admin_only(call.from_user.id):
@@ -6713,20 +6776,36 @@ def create_admin_router(db, is_main_bot: bool = True, bot_manager=None) -> Route
             return await deny_mid(call)
         await state.set_state(AdminSignupGiftDelay.waiting_value)
         await safe_edit(call,
-            db.get_text('handlers_admin.auto_34aaec89', 'چند روز بعد از عضویت (بدون خرید)، هدیه اعطا شود؟ عدد را وارد کنید:'),
+            tr("چه مدت بعد از عضویت (بدون خرید)، هدیه اعطا شود؟\n\n"
+               "• 0 یا «فوری» = بلافاصله بعد از عضویت\n"
+               "• 30m = ۳۰ دقیقه\n"
+               "• 2h = ۲ ساعت\n"
+               "• 3d = ۳ روز (عدد بدون واحد هم یعنی روز)\n"
+               "• ترکیبی هم می‌شود: 1d 12h\n\n"
+               "مقدار را وارد کنید:"),
             reply_markup=kb.admin_back_kb("adm_signup_gift_settings"),
         )
         await call.answer()
 
+    @router.callback_query(F.data == "adm_signup_gift_delay_now")
+    async def cb_admin_signup_gift_delay_now(call: CallbackQuery):
+        if not senior_admin_only(call.from_user.id):
+            return await deny_mid(call)
+        import signup_gift as _sg
+        await asyncio.to_thread(_sg.save_delay, db, 0)
+        await safe_edit(call, tr("🎁 تنظیمات هدیه‌ی عضویت:"), reply_markup=kb.signup_gift_settings_kb(db))
+        await call.answer(tr("هدیه از این پس بلافاصله بعد از عضویت (بدون خرید) داده می‌شود."), show_alert=True)
+
     @router.message(AdminSignupGiftDelay.waiting_value)
     async def process_signup_gift_delay(message: Message, state: FSMContext):
-        text = message.text.strip()
-        if not text.isdigit() or int(text) < 1:
-            await message.answer(db.get_text('handlers_admin.auto_3a225594', 'لطفاً یک عدد صحیح بزرگ\u200cتر از صفر ارسال کنید.'))
+        import signup_gift as _sg
+        minutes = _sg.parse_delay_minutes(message.text or "")
+        if minutes is None:
+            await message.answer(tr("فرمت نامعتبر است. مثال: 0 (بلافاصله) | 30m | 2h | 3d | 1d 12h"))
             return
-        (await asyncio.to_thread(db.set_setting, "signup_gift_delay_days", text))
+        await asyncio.to_thread(_sg.save_delay, db, minutes)
         await state.clear()
-        await message.answer(tr(f"✅ هدیه‌ی عضویت {text} روز بعد از عضویت (بدون خرید) اعطا می‌شود."), reply_markup=kb.signup_gift_settings_kb(db))
+        await message.answer(tr(f"✅ هدیه‌ی عضویت {_sg.format_delay(minutes)} اعطا می‌شود."), reply_markup=kb.signup_gift_settings_kb(db))
 
     # -------------------------------------------------------------------
     # هدیه‌ی کانفیگ عضویت
@@ -9071,6 +9150,27 @@ def create_admin_router(db, is_main_bot: bool = True, bot_manager=None) -> Route
         server = await asyncio.to_thread(db.get_panel_server, server_id)
         await safe_edit(call, f"🖥 {server['name']}\nتنظیمات انتقال لوکیشن به‌روزرسانی شد.", reply_markup=kb.panel_server_view_kb(server))
         await call.answer(db.get_text('handlers_admin.auto_d417a83d', 'تنظیم مقصد انتقال تغییر کرد.'))
+
+    @router.callback_query(F.data.startswith("adm_panel_server_flag:"))
+    async def cb_admin_panel_server_flag(call: CallbackQuery):
+        if not full_access_bot:
+            return await deny_reseller_panel_access(call)
+        if not senior_admin_only(call.from_user.id):
+            return await deny_mid(call)
+        _, kind, raw_id = call.data.split(":", 2)
+        column = {"buy": "allow_buy", "renew": "allow_renew", "single": "allow_single_config", "zip": "wui_send_zip"}.get(kind)
+        server = await asyncio.to_thread(db.get_panel_server, int(raw_id)) if column else None
+        if not server:
+            await call.answer(db.get_text('handlers_admin.auto_8ee026d7', 'سرور یافت نشد.'), show_alert=True)
+            return
+        current = server[column] if server[column] is not None else (0 if column == "wui_send_zip" else 1)
+        new_val = 0 if current else 1
+        await asyncio.to_thread(db.update_panel_server, server["id"], **{column: new_val})
+        await asyncio.to_thread(db.log_admin_action, call.from_user.id, f"panel_{column}_toggle", f"سرور #{server['id']} ← {new_val}")
+        server = await asyncio.to_thread(db.get_panel_server, server["id"])
+        label = {"buy": "خرید جدید", "renew": "تمدید", "single": "کانفیگ تکی", "zip": "ارسال فایل ZIP"}[kind]
+        await safe_edit(call, f"🖥 {server['name']}\n{label} این پنل {'فعال' if new_val else 'غیرفعال'} شد.", reply_markup=kb.panel_server_view_kb(server))
+        await call.answer(tr(f"{label}: {'فعال' if new_val else 'غیرفعال'}"))
 
     @router.callback_query(F.data.startswith("adm_panel_server_template:"))
     async def cb_admin_panel_server_template(call: CallbackQuery, state: FSMContext):

@@ -50,6 +50,7 @@ import extra_gateway_payment
 from force_join import ForceJoinMiddleware
 from phone_gate import PhoneGateMiddleware
 from blocked_user import BlockedUserMiddleware
+from service_message_guard import ServiceMessageGuardMiddleware
 from spam_guard import ThrottleMiddleware
 from panel_health import panel_health_loop
 from cron_checks import cron_loop
@@ -491,6 +492,14 @@ class BotManager:
             db.set_setting("bot_role", "full_reseller")
 
         bot = TranslatingBot(token=token, default=DefaultBotProperties(parse_mode=ParseMode.HTML), translation_db=db)
+        # پاکسازی ردیف «کاربر» ساخته‌شده برای خودِ بات (و رفع مسدودیتش) که باگ قبلی
+        # پین پیام همگانی ایجاد کرده بود؛ همین ردیف باعث می‌شد در چت همه‌ی کاربران
+        # پیام «حساب شما مسدود شده» دیده شود.
+        try:
+            if await asyncio.to_thread(db.purge_self_user, bot.id):
+                logger.info("ردیف کاربر خودِ بات (%s) از دیتابیس پاک و رفع مسدود شد.", bot.id)
+        except Exception:
+            logger.warning("پاکسازی ردیف کاربر خودِ بات ناموفق بود.", exc_info=True)
         # قبلاً MemoryStorage (فقط RAM) بود که با هر ری‌استارت پروسه state‌های
         # در حال انتظار (از جمله «منتظر عکس رسید») را پاک می‌کرد و باعث گم‌شدن
         # رسیدهایی می‌شد که دقیقاً همان لحظه می‌رسیدند؛ حالا روی یک فایل SQLite
@@ -517,6 +526,9 @@ class BotManager:
             return await _global_error_handler(event)
 
         dp.errors.register(_error_with_report)
+        # باید اولین middleware باشد: پیام سرویسی پین/پیام‌های خودِ بات در چت خصوصی
+        # (مثلاً بعد از «پین بعد از ارسال» پیام همگانی) نباید به بقیه برسد.
+        dp.message.outer_middleware(ServiceMessageGuardMiddleware())
         language_mw = LanguageMiddleware(db)
         dp.message.outer_middleware(language_mw)
         dp.callback_query.outer_middleware(language_mw)

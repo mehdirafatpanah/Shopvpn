@@ -41,6 +41,8 @@ DSUB_DEFAULTS: Dict[str, str] = {
     "dsub_notice": "",                  # اطلاعیه‌ی بالای صفحه + هدر announce داخل اپ‌ها
     "dsub_support_url": "",             # لینک پشتیبانی (t.me/... یا https://...)
     "dsub_footer_text": "",             # متن پایین صفحه
+    "dsub_custom_btn_title": "",        # عنوان دکمه‌ی دلخواه صفحه (خالی = دکمه نمایش داده نمی‌شود)
+    "dsub_custom_btn_url": "",          # لینک دکمه‌ی دلخواه (https:// یا http:// یا tg://)
     "dsub_theme": "auto",               # auto / light / dark
     "dsub_style": "minimal",             # minimal / modern / glass / cyberpunk / classic
     "dsub_accent_color": "#6366F1",
@@ -1441,6 +1443,43 @@ def vpn_ca_file(entries: Optional[List[dict]], index: int) -> Optional[dict]:
     return {"filename": f"{name}-ca.crt", "pem": pem + "\n"}
 
 
+_HIDDEN_PANEL_NAME_RE = re.compile(r"doctor[\s_-]*dns|dns[\s_-]*doctor|w[\s_-]*ui|دکتر[\s\u200c]*دی[\s\u200c]*ان[\s\u200c]*اس", re.IGNORECASE)
+
+
+def public_panel_name(name, index: int) -> str:
+    """نام پنل برای کاربر؛ عبارت‌های Doctor DNS و W-UI حذف می‌شوند و در صورت خالی‌شدن «پنل N» می‌آید."""
+    cleaned = _HIDDEN_PANEL_NAME_RE.sub("", str(name or ""))
+    cleaned = re.sub(r"[\s()\[\]\-_|:·•]+$|^[\s()\[\]\-_|:·•]+", "", cleaned)
+    cleaned = re.sub(r"\s{2,}", " ", cleaned).strip()
+    return cleaned or f"پنل {index}"
+
+
+CUSTOM_BTN_TITLE_MAX = 40
+CUSTOM_BTN_URL_MAX = 500
+_CUSTOM_BTN_URL_RE = re.compile(r"^(?:https?|tg)://\S+$", re.I)
+
+
+def custom_button(settings: Dict[str, str]) -> Optional[dict]:
+    """دکمه‌ی دلخواه صفحه‌ی ساب: {"t": عنوان, "u": لینک}. بدون عنوان یا با لینک نامعتبر = None (دکمه نمایش داده نمی‌شود)."""
+    title = re.sub(r"\s+", " ", str(settings.get("dsub_custom_btn_title") or "")).strip()[:CUSTOM_BTN_TITLE_MAX]
+    url = str(settings.get("dsub_custom_btn_url") or "").strip()
+    if not title or len(url) > CUSTOM_BTN_URL_MAX or not _CUSTOM_BTN_URL_RE.match(url):
+        return None
+    return {"t": title, "u": url}
+
+
+def validate_custom_btn_value(key: str, value: str) -> Optional[str]:
+    """پیام خطا برای مقدار نامعتبر عنوان/لینک دکمه‌ی دلخواه؛ None = درست (خالی هم درست است = بدون دکمه)."""
+    value = (value or "").strip()
+    if not value:
+        return None
+    if key == "dsub_custom_btn_title" and len(value) > CUSTOM_BTN_TITLE_MAX:
+        return f"عنوان دکمه حداکثر {CUSTOM_BTN_TITLE_MAX} نویسه باشد."
+    if key == "dsub_custom_btn_url" and (len(value) > CUSTOM_BTN_URL_MAX or not _CUSTOM_BTN_URL_RE.match(value)):
+        return "لینک دکمه باید با https:// یا http:// یا tg:// شروع شود و فاصله نداشته باشد."
+    return None
+
+
 def build_page_data(cc, info: dict, uris: List[str], settings: Dict[str, str], brand: str,
                     sub_link: str, series: Optional[dict], now: Optional[int] = None,
                     ovpn: Optional[List[dict]] = None, wg: Optional[List[dict]] = None,
@@ -1470,8 +1509,8 @@ def build_page_data(cc, info: dict, uris: List[str], settings: Dict[str, str], b
     vpn_items = vpn_items_for_page(vpn)
     dns_item = dns_for_page(dns)
     apps_resolved = resolve_apps(settings)
-    panel_items = [{"n": p["name"], "t": p.get("type") or "", "u": p["url"], "c": bool(p.get("cur"))}
-                   for p in (panels or [])[:20]]
+    panel_items = [{"n": public_panel_name(p["name"], i), "t": "", "u": p["url"], "c": bool(p.get("cur"))}
+                   for i, p in enumerate((panels or [])[:20], 1)]
     return {
         "user": service_name(cc), "brand": brand, "logo": logo,
         "state": state, "online": False,
@@ -1480,6 +1519,7 @@ def build_page_data(cc, info: dict, uris: List[str], settings: Dict[str, str], b
         "created": created, "now": now,
         "notice": (settings.get("dsub_notice") or "").strip(),
         "support": support, "footer": (settings.get("dsub_footer_text") or "").strip(),
+        "btn": custom_button(settings),
         "theme": theme if theme in THEMES else "auto",
         "style": settings.get("dsub_style", "minimal") if settings.get("dsub_style") in ("minimal", "modern", "glass", "cyberpunk", "classic") else "minimal",
         "accent": settings.get("dsub_accent_color", "#6366F1") if re.fullmatch(r"#[0-9a-fA-F]{6}", settings.get("dsub_accent_color", "")) else "#6366F1",
@@ -1506,8 +1546,9 @@ def build_page_data(cc, info: dict, uris: List[str], settings: Dict[str, str], b
         "dns": dns_item,
         "panels": panel_items,
         "apps": apps_resolved,
-        "main": {"show": settings.get("dsub_main_app_show") != "0", "title": main_app_title(settings),
-                 "apps": resolve_main_apps(settings, apps_resolved)},
+        "main": ({"show": False, "title": "", "apps": {}} if settings.get("dsub_main_app_show") == "0" else
+                 {"show": True, "title": main_app_title(settings),
+                  "apps": resolve_main_apps(settings, apps_resolved)}),
         "faq": [list(x) for x in resolve_faq(settings)],
         "series": series,
     }
