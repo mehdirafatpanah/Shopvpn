@@ -1177,7 +1177,7 @@ class PaymentsMixin:
                 a = conn.execute("SELECT card_id, assigned_at FROM payment_card_assignments WHERE user_id=?", (user_id,)).fetchone()
             if a and a["card_id"] in by_id:
                 try:
-                    if datetime.utcnow() - datetime.fromisoformat(a["assigned_at"]) < timedelta(minutes=ttl):
+                    if datetime.utcnow() - datetime.fromisoformat(a["assigned_at"]).replace(tzinfo=None) < timedelta(minutes=ttl):
                         r = by_id[a["card_id"]]
                         return {"id": r["id"], "card_number": r["card_number"], "card_holder": r["holder_name"], "bank_name": r["bank_name"], "photo_file_id": r["photo_file_id"] if "photo_file_id" in r.keys() else None, "description_template": r["description_template"] if "description_template" in r.keys() else ""}
                 except ValueError:

@@ -598,7 +598,9 @@ class CatalogMixin:
         with self._get_conn() as conn:
             if active_only:
                 rows = conn.execute(
-                    "SELECT * FROM products WHERE category_id=? AND is_active=1 AND COALESCE(is_hidden,0)=0 ORDER BY sort_order, id",
+                    "SELECT * FROM products WHERE category_id=? AND is_active=1 AND COALESCE(is_hidden,0)=0 "
+                    "AND COALESCE((SELECT allow_buy FROM panel_servers ps WHERE ps.id=products.provision_server_id), 1)=1 "
+                    "ORDER BY sort_order, id",
                     (category_id,),
                 ).fetchall()
             else:
@@ -708,7 +710,7 @@ class CatalogMixin:
                       provision_server_id=..., payment_methods=..., category_id: int = None,
                       provision_ssh_node_id=..., provision_ssh_protocol=...,
                       compare_price=..., discount_days=..., discount_max_uses=..., provision_target_config=...,
-                      ai_description: str = None, btn_style=..., delivery_text=..., delivery_sticker=..., start_on_first_use=...):
+                      ai_description: str = None, btn_style=..., delivery_text=..., delivery_sticker=..., start_on_first_use=..., delivery_text_delay=...):
         # نکته: is_auto_provision/auto_provision_volume_gb/provision_server_id از سنتینل
         # Ellipsis استفاده می‌کنند (مثل payment_methods) چون باید بتوان آن‌ها را عمداً
         # NULL/False کرد (مثلاً وقتی محصول از «اتصال مستقیم به پنل» به «بانک کانفیگ»
@@ -728,6 +730,12 @@ class CatalogMixin:
             fields.append("ai_description=?"); values.append(str(ai_description).strip()[:2000])
         if delivery_text is not ...:
             fields.append("delivery_text=?"); values.append(str(delivery_text or "").strip()[:3500])
+        if delivery_text_delay is not ...:
+            try:
+                _delay = int(delivery_text_delay or 0)
+            except (TypeError, ValueError):
+                _delay = 0
+            fields.append("delivery_text_delay=?"); values.append(max(0, min(60, _delay)))
         if delivery_sticker is not ...:
             fields.append("delivery_sticker=?"); values.append(str(delivery_sticker or "").strip()[:200])
         if start_on_first_use is not ...:
@@ -1946,14 +1954,25 @@ class CatalogMixin:
             old_exp_dt = None
             if row["expires_at"]:
                 try:
-                    old_exp_dt = datetime.fromisoformat(str(row["expires_at"]))
+                    old_exp_dt = datetime.fromisoformat(str(row["expires_at"])).replace(tzinfo=None)
                 except ValueError:
                     old_exp_dt = None
             time_changed = expire_epoch is not None and (
                 old_exp_dt is None or abs((datetime.utcfromtimestamp(expire_epoch) - old_exp_dt).total_seconds()) > 60
             )
             volume_changed = limit_bytes > 0 and new_volume != row["volume_gb"]
+            # تعداد کاربر همزمان: ادمین مستقیم روی پنل (مثلاً W-UI deviceLimit) عوض کرده؛ فقط پنل‌هایی که
+            # کلید user_limit را در usage برمی‌گردانند (مقدار ۰/نبود = بی‌تغییر).
+            try:
+                panel_users = int(usage.get("user_limit") or 0)
+            except (TypeError, ValueError):
+                panel_users = 0
+            users_changed = panel_users > 0 and panel_users != int(row["user_limit"] or 0)
+            if users_changed:
+                conn.execute("UPDATE custom_configs SET user_limit=? WHERE id=?", (panel_users, custom_config_id))
             if not time_changed and not volume_changed:
+                if users_changed:
+                    return conn.execute("SELECT * FROM custom_configs WHERE id=?", (custom_config_id,)).fetchone()
                 return None
             extended = time_changed and (old_exp_dt is None or datetime.utcfromtimestamp(expire_epoch) > old_exp_dt)
             raised = volume_changed and new_volume > (row["volume_gb"] or 0)
@@ -2090,7 +2109,7 @@ class CatalogMixin:
             base = now
             if current_expires_at:
                 try:
-                    current_dt = datetime.fromisoformat(current_expires_at)
+                    current_dt = datetime.fromisoformat(current_expires_at).replace(tzinfo=None)
                     if current_dt > now:
                         base = current_dt
                 except ValueError:
@@ -2142,7 +2161,7 @@ class CatalogMixin:
                 if new_duration <= 0 or not row["expires_at"]:
                     return None
                 try:
-                    new_expires_at = (datetime.fromisoformat(row["expires_at"]) - timedelta(days=int(sub_days))).isoformat()
+                    new_expires_at = (datetime.fromisoformat(row["expires_at"]).replace(tzinfo=None) - timedelta(days=int(sub_days))).isoformat()
                 except ValueError:
                     return None
             conn.execute(
@@ -2166,7 +2185,7 @@ class CatalogMixin:
             base = now
             if row["expires_at"]:
                 try:
-                    current_dt = datetime.fromisoformat(row["expires_at"])
+                    current_dt = datetime.fromisoformat(row["expires_at"]).replace(tzinfo=None)
                     if current_dt > now:
                         base = current_dt
                 except ValueError:
@@ -2312,7 +2331,8 @@ class CatalogMixin:
     def get_custom_config_products(self, active_only: bool = False):
         q = "SELECT * FROM custom_config_products"
         if active_only:
-            q += " WHERE is_active=1"
+            q += (" WHERE is_active=1 AND COALESCE((SELECT allow_buy FROM panel_servers ps "
+                  "WHERE ps.id=custom_config_products.panel_server_id), 1)=1")
         q += " ORDER BY sort_order, id"
         with self._get_conn() as conn:
             return conn.execute(q).fetchall()

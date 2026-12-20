@@ -2217,6 +2217,9 @@ class DatabaseBase:
             ("panel_servers", "naming_suffix", "TEXT DEFAULT ''"),
             ("panel_servers", "naming_counter", "INTEGER DEFAULT 0"),
             ("panel_servers", "dsub_enabled", "INTEGER DEFAULT 1"),
+            ("panel_servers", "allow_buy", "INTEGER DEFAULT 1"),
+            ("panel_servers", "allow_renew", "INTEGER DEFAULT 1"),
+            ("panel_servers", "allow_single_config", "INTEGER DEFAULT 1"),
             ("panel_servers", "dsub_profile_id", "INTEGER"),
             ("panel_servers", "api_key", "TEXT"),
             ("panel_servers", "api_username", "TEXT"),
@@ -2228,6 +2231,7 @@ class DatabaseBase:
             ("panel_servers", "used_for_custom_config", "INTEGER DEFAULT 1"),
             ("panel_servers", "used_for_test_config", "INTEGER DEFAULT 0"),
             ("panel_servers", "start_on_first_use", "INTEGER DEFAULT 0"),
+            ("panel_servers", "wui_send_zip", "INTEGER DEFAULT 0"),
             ("panel_servers", "max_services", "INTEGER"),
             ("panel_servers", "transfer_price", "INTEGER DEFAULT 0"),
             ("panel_servers", "allow_transfer_target", "INTEGER DEFAULT 0"),
@@ -2265,6 +2269,8 @@ class DatabaseBase:
             # متن و استیکر اختصاصی تحویل هر محصول (file_id استیکر تلگرام)؛ خالی = ندارد.
             ("products", "delivery_text", "TEXT DEFAULT ''"),
             ("products", "delivery_sticker", "TEXT DEFAULT ''"),
+            # تأخیر (ثانیه، ۰ تا ۶۰) قبل از ارسال متن/استیکر اختصاصی تحویل محصول؛ ۰ = فوری.
+            ("products", "delivery_text_delay", "INTEGER DEFAULT 0"),
             # قیمت قبل از تخفیف (فقط نمایشی: خط‌خورده کنار قیمت فعلی). 0 یعنی بدون تخفیف.
             ("products", "compare_price", "INTEGER DEFAULT 0"),
             # محدودیت تخفیف محصول: انقضا (UTC ISO)، سقف تعداد خرید و شمارنده‌ی خریدهای انجام‌شده.

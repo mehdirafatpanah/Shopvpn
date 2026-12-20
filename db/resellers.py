@@ -480,7 +480,7 @@ class ResellersMixin:
             return None
         if row["reseller_expires_at"]:
             try:
-                if datetime.fromisoformat(row["reseller_expires_at"]) <= datetime.utcnow():
+                if datetime.fromisoformat(row["reseller_expires_at"]).replace(tzinfo=None) <= datetime.utcnow():
                     return None
             except Exception:
                 pass
@@ -715,7 +715,7 @@ class ResellersMixin:
             return
         with self._get_conn() as conn:
             owner_exists = conn.execute(
-                "SELECT 1 FROM users WHERE telegram_id=? AND inline_reseller_enabled=1", (owner_tg_id,)
+                "SELECT 1 FROM users WHERE telegram_id=?", (owner_tg_id,)
             ).fetchone()
             if owner_exists:
                 # رفع باگ: قبلاً اینجا اول با یک SELECT جدا چک می‌شد که
@@ -725,6 +725,13 @@ class ResellersMixin:
                 # دیپ‌لینک در دو تب/دستگاه) می‌توانستند هر دو از NULL بودن مطمئن‍​‌‌​​​‌‌​‌‌​​‌​‌​‌‌​‌‌​​​‌‌​​‌​‌​‌‌​‌‌‌​​‌‌​‌‌‌‌​‌‌‌​​‌​‍
                 # شوند و آخرین UPDATE، نتیجه‌ی اولی را بی‌سروصدا رونویسی کند. حالا
                 # خودِ UPDATE با WHERE owner_reseller_id IS NULL اتمیک است.
+                # رفع باگ ۲: قبلاً اینجا inline_reseller_enabled چک می‌شد، پس اگر مشتری
+                # از لینک resref_ استفاده می‌کرد و نماینده هنوز فعال نشده بود (درخواست
+                # تایید نشده بود)، owner_reseller_id هیچ‌وقت تنظیم نمی‌شد - حتی بعد از
+                # تایید درخواست و فعال‌شدن نماینده، آن مشتری رویای کمیسیون را از دست
+                # می‌داد. owner_reseller_id یک برچسب دائمی است (مثل referred_by)؛
+                # فعال بودن/نبودن نماینده باید در هنگام _apply_inline_reseller_commission
+                # چک شود، نه اینجا.
                 conn.execute(
                     "UPDATE users SET owner_reseller_id=? WHERE telegram_id=? AND owner_reseller_id IS NULL",
                     (owner_tg_id, user_tg_id),

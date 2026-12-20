@@ -111,6 +111,15 @@ class UsersMixin:
             return cur.rowcount == 1
 
 
+    def purge_self_user(self, bot_id: int) -> bool:
+        """ردیف users که به‌اشتباه با شناسه‌ی خودِ بات ساخته شده را آنبلاک و حذف می‌کند.
+        (باگ پین پیام همگانی؛ این ردیف در لیست ارسال همگانی هم می‌آمد.)
+        True یعنی ردیفی وجود داشت و پاک شد."""
+        with self._get_conn() as conn:
+            conn.execute("UPDATE users SET is_blocked=0 WHERE telegram_id=?", (int(bot_id),))
+            cur = conn.execute("DELETE FROM users WHERE telegram_id=?", (int(bot_id),))
+            return cur.rowcount > 0
+
     def set_user_blocked(self, tg_id: int, blocked: bool):
         with self._get_conn() as conn:
             conn.execute("UPDATE users SET is_blocked=? WHERE telegram_id=?", (1 if blocked else 0, tg_id))

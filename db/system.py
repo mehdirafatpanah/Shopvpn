@@ -1611,23 +1611,37 @@ class SystemMixin:
             stats[row["status"]] = int(row["n"])
         return stats
 
+    def get_signup_gift_delay_minutes(self) -> int:
+        """کل زمان انتظار هدیه‌ی عضویت به دقیقه = روز + ساعت + دقیقه (۰ = بلافاصله)."""
+        def _part(key: str) -> float:
+            try:
+                return max(0.0, float(self.get_setting(key, "0") or 0))
+            except (TypeError, ValueError):
+                return 0.0
+        total = (_part("signup_gift_delay_days") * 1440
+                 + _part("signup_gift_delay_hours") * 60
+                 + _part("signup_gift_delay_minutes"))
+        return int(round(total))
+
     def grant_pending_signup_gifts(self) -> list:
-        """کاربران واجد شرایط (عضو از حداقل signup_gift_delay_days روز پیش،
+        """کاربران واجد شرایط (عضو از حداقل «زمان انتظار» پیش - روز/ساعت/دقیقه یا بلافاصله،
         بدون سفارش تاییدشده، بدون هدیه‌ی قبلی) را پیدا و یک‌بار شارژ می‌کند.
         خروجی: [{"user_id":..., "amount":...}, ...] برای اطلاع‌رسانی به همان کاربران."""
         if self.get_setting("signup_gift_enabled", "0") != "1":
             return []
-        amount = int(self.get_setting("signup_gift_amount", "0") or 0)
-        delay_days = int(self.get_setting("signup_gift_delay_days", "0") or 0)
-        if amount <= 0 or delay_days <= 0:
+        amount = int(float(self.get_setting("signup_gift_amount", "0") or 0))
+        if amount <= 0:
             return []
-        cutoff = (datetime.utcnow() - timedelta(days=delay_days)).isoformat()
+        delay_minutes = self.get_signup_gift_delay_minutes()
+        # joined_at با CURRENT_TIMESTAMP (قالب «YYYY-MM-DD HH:MM:SS») ذخیره می‌شود؛ برای دقت ساعتی/دقیقه‌ای
+        # هر دو طرف با datetime() نرمال می‌شوند تا مقایسه‌ی رشته‌ای (فاصله در برابر T) خطا ندهد.
+        cutoff = (datetime.utcnow() - timedelta(minutes=delay_minutes)).strftime("%Y-%m-%d %H:%M:%S")
         granted = []
         with self._get_conn() as conn:
             rows = conn.execute(
                 "SELECT telegram_id FROM users "
                 "WHERE COALESCE(signup_gift_given,0)=0 AND COALESCE(is_blocked,0)=0 "
-                "AND joined_at IS NOT NULL AND joined_at<=? "
+                "AND joined_at IS NOT NULL AND datetime(joined_at)<=datetime(?) "
                 "AND NOT EXISTS (SELECT 1 FROM orders o WHERE o.user_id=users.telegram_id AND o.status='approved')",
                 (cutoff,),
             ).fetchall()

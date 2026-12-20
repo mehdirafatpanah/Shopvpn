@@ -109,7 +109,8 @@ class PanelsMixin:
                    "max_services", "capacity_alert_sent", "transfer_price", "allow_transfer_target",
                    "xui_inbound_id", "xui_inbound_ids", "xui_sub_base_url", "xui_sub_base_urls", "sort_order",
                    "geo_cc", "geo_city", "geo_city_fa", "geo_lat", "geo_lon", "geo_manual", "panel_category_id",
-                   "naming_mode", "naming_prefix", "naming_suffix", "dsub_enabled", "dsub_profile_id"}
+                   "naming_mode", "naming_prefix", "naming_suffix", "dsub_enabled", "dsub_profile_id",
+                   "allow_buy", "allow_renew", "allow_single_config", "wui_send_zip"}
         sets, values = [], []
         for k, v in fields.items():
             if k == "panel_category_id" and v in ("", 0, "0"):
@@ -464,6 +465,48 @@ class PanelsMixin:
             return conn.execute("SELECT * FROM panel_servers WHERE id=?", (server_id,)).fetchone()
 
 
+    def panel_allows_buy(self, server_id) -> bool:
+        return self._panel_flag(server_id, "allow_buy")
+
+
+    def panel_allows_renew(self, server_id) -> bool:
+        return self._panel_flag(server_id, "allow_renew")
+
+
+    def product_buy_blocked(self, product) -> bool:
+        try:
+            panel_ids = self.product_target_counts(product)["panels"]
+        except Exception:
+            return False
+        return any(not self.panel_allows_buy(pid) for pid in panel_ids)
+
+
+    def custom_config_renew_blocked(self, cc) -> bool:
+        try:
+            panel_ids = [int(cc["panel_server_id"])] if cc["panel_server_id"] else []
+            panel_ids += [int(l["panel_server_id"]) for l in self.panel_links_for_config(int(cc["id"]))]
+        except Exception:
+            return False
+        return any(not self.panel_allows_renew(pid) for pid in panel_ids)
+
+
+    def custom_config_single_blocked(self, cc) -> bool:
+        try:
+            panel_ids = [int(cc["panel_server_id"])] if cc["panel_server_id"] else []
+            panel_ids += [int(l["panel_server_id"]) for l in self.panel_links_for_config(int(cc["id"]))]
+        except Exception:
+            return False
+        return any(not self._panel_flag(pid, "allow_single_config") for pid in panel_ids)
+
+
+    def _panel_flag(self, server_id, column: str) -> bool:
+        if column not in ("allow_buy", "allow_renew", "allow_single_config") or not server_id:
+            return True
+        with self._get_conn() as conn:
+            row = conn.execute(f"SELECT {column} AS v FROM panel_servers WHERE id=?", (int(server_id),)).fetchone()
+        return True if row is None or row["v"] is None else bool(row["v"])
+
+
     def get_panel_servers(self, active_only: bool = False, include_mirrors: bool = False):
         """include_mirrors=False (پیش‌فرض) ردیف‌های آینه‌ای که
         get_or_create_mirror_panel_server برای بات‌های نمایندگی می‌سازد را از
@@ -518,6 +561,8 @@ class PanelsMixin:
                      values["xui_inbound_id"], values["xui_inbound_ids"], values["xui_sub_base_url"],
                      values["start_on_first_use"], values["max_services"], existing["id"]),
                 )
+                conn.execute("UPDATE panel_servers SET wui_send_zip=? WHERE id=?",
+                             (int(source_server["wui_send_zip"] or 0) if "wui_send_zip" in keys else 0, existing["id"]))
                 return existing["id"]
             cur = conn.execute(
                 "INSERT INTO panel_servers (name, panel_type, api_url, api_username, api_password, "
@@ -531,6 +576,8 @@ class PanelsMixin:
                  values["xui_inbound_id"], values["xui_inbound_ids"], values["xui_sub_base_url"], values["start_on_first_use"], values["max_services"],
                  source_server["id"]),
             )
+            conn.execute("UPDATE panel_servers SET wui_send_zip=? WHERE id=?",
+                         (int(source_server["wui_send_zip"] or 0) if "wui_send_zip" in keys else 0, cur.lastrowid))
             return cur.lastrowid
 
 
@@ -543,10 +590,11 @@ class PanelsMixin:
             "test_config": "used_for_test_config",
             "reseller": "used_for_reseller",
         }.get(usage, "used_for_custom_config")
+        extra = " AND COALESCE(allow_buy, 1)=1" if usage == "custom_config" else ""
         with self._get_conn() as conn:
             # column فقط از whitelist dict بالا میاد (بدون ورودی کاربر)
             return conn.execute(
-                f"SELECT * FROM panel_servers WHERE is_active=1 AND {column}=1 ORDER BY id LIMIT 1"
+                f"SELECT * FROM panel_servers WHERE is_active=1 AND {column}=1{extra} ORDER BY id LIMIT 1"
             ).fetchone()
 
     # -----------------------------------------------------------------------

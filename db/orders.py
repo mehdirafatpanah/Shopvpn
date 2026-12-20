@@ -1703,6 +1703,72 @@ class OrdersMixin:
             )
 
 
+    def update_discount_code_full(self, code_id: int, **fields) -> None:
+        """ویرایش کامل یک کد تخفیف موجود (برای پنل وب). فقط کلیدهای داده‌شده تغییر می‌کنند؛
+        used_count و سابقه‌ی مصرف دست‌نخورده می‌ماند. چون اعتبارسنجی کد در هر استفاده از روی
+        همین ردیف خوانده می‌شود، تنظیمات جدید از استفاده‌ی بعدی اعمال می‌شود.
+        ValueError با پیام فارسی برای ورودی نامعتبر یا کد تکراری."""
+        row = self.get_discount_code_by_id(code_id)
+        if not row:
+            raise ValueError("کد تخفیف پیدا نشد.")
+        sets, params = [], []
+
+        def put(col, val):
+            sets.append(f"{col}=?")
+            params.append(val)
+
+        if "code" in fields:
+            new_code = self._normalize_discount_input(fields["code"])
+            if not new_code:
+                raise ValueError("متن کد نمی‌تواند خالی باشد.")
+            with self._get_conn() as conn:
+                dup = conn.execute(
+                    "SELECT id FROM discount_codes WHERE code COLLATE NOCASE=? AND id<>?", (new_code, code_id)
+                ).fetchone()
+            if dup:
+                raise ValueError("این کد قبلاً وجود دارد.")
+            put("code", new_code)
+        if "percent" in fields or "fixed_amount" in fields:
+            percent = fields.get("percent", row["percent"])
+            fixed = fields.get("fixed_amount", row["fixed_amount"])
+            percent = int(percent) if percent else None
+            fixed = int(fixed) if fixed else None
+            if percent and fixed:
+                raise ValueError("فقط یکی از «درصد» یا «مبلغ ثابت» را وارد کنید.")
+            if not percent and not fixed:
+                raise ValueError("درصد یا مبلغ ثابت تخفیف را وارد کنید.")
+            if percent and not 1 <= percent <= 100:
+                raise ValueError("درصد تخفیف باید بین ۱ تا ۱۰۰ باشد.")
+            if fixed and fixed < 1:
+                raise ValueError("مبلغ ثابت تخفیف نامعتبر است.")
+            put("percent", percent)
+            put("fixed_amount", fixed)
+        if "max_uses" in fields:
+            put("max_uses", max(int(fields["max_uses"] or 0), 0))
+        for col in ("max_discount_amount", "min_purchase", "max_purchase", "product_id", "category_id"):
+            if col in fields:
+                val = int(fields[col]) if fields[col] else None
+                put(col, val if val and val > 0 else None)
+        if "product_ids" in fields:
+            ids = fields["product_ids"]
+            put("product_ids", json.dumps([int(x) for x in ids], ensure_ascii=False) if ids else None)
+        if "expires_at" in fields:
+            put("expires_at", (fields["expires_at"] or None))
+        if "per_user_limit" in fields:
+            lim = fields["per_user_limit"]
+            put("per_user_limit", int(lim) if lim and int(lim) > 0 else None)
+        if "first_purchase_only" in fields:
+            put("first_purchase_only", 1 if fields["first_purchase_only"] else 0)
+        if "audience" in fields:
+            put("audience", fields["audience"] if fields["audience"] in ("all", "normal", "reseller") else "all")
+        if "is_active" in fields:
+            put("is_active", 1 if fields["is_active"] else 0)
+        if not sets:
+            return
+        params.append(code_id)
+        with self._get_conn() as conn:
+            conn.execute(f"UPDATE discount_codes SET {', '.join(sets)} WHERE id=?", params)
+
     @staticmethod
     def _normalize_discount_input(code: str) -> str:
         """Normalize user-typed discount code: drop invisible chars, ASCII digits, uppercase."""
@@ -2821,6 +2887,49 @@ class OrdersMixin:
 
 
     def set_wheel_prizes(self, prizes: list):
+        """به‌روزرسانی جوایز تخفیف گردونه در جدول wheel_prizes براساس لیست درصدهای تخفیف.
+        شانس کل برد (wheel_win_percent) بین جوایز تقسیم می‌شود."""
+        win_percent = float(self.get_setting("wheel_win_percent", "10") or 10)
+        win_percent = min(max(win_percent, 0.0), 100.0)
+        
+        if not prizes:
+            # اگر لیست خالی است، همه‌ی جوایز تخفیف را غیرفعال می‌کنیم
+            with self._get_conn() as conn:
+                conn.execute("UPDATE wheel_prizes SET is_active=0 WHERE kind='discount'")
+            return
+        
+        # محاسبه شانس هر جایزه (تقسیم مساوی شانس کل بین تعداد جوایز)
+        chance_per_prize = round(win_percent / len(prizes), 2)
+        
+        with self._get_conn() as conn:
+            # ابتدا همه‌ی جوایز تخفیف فعلی را غیرفعال می‌کنیم
+            conn.execute("UPDATE wheel_prizes SET is_active=0 WHERE kind='discount'")
+            
+            # سپس برای هر درصد تخفیف، یک جایزه می‌سازیم یا به‌روز می‌کنیم
+            for idx, discount_percent in enumerate(prizes):
+                title = f"کد تخفیف {discount_percent}٪"
+                
+                # بررسی می‌کنیم آیا جایزه‌ای با همین درصد تخفیف وجود دارد
+                existing = conn.execute(
+                    "SELECT id FROM wheel_prizes WHERE kind='discount' AND discount_percent=?",
+                    (discount_percent,)
+                ).fetchone()
+                
+                if existing:
+                    # به‌روزرسانی جایزه موجود
+                    conn.execute(
+                        "UPDATE wheel_prizes SET title=?, chance=?, is_active=1, sort_order=? WHERE id=?",
+                        (title, chance_per_prize, idx, existing["id"])
+                    )
+                else:
+                    # ساخت جایزه جدید
+                    conn.execute(
+                        "INSERT INTO wheel_prizes (kind, title, chance, discount_percent, is_active, sort_order) "
+                        "VALUES ('discount', ?, ?, ?, 1, ?)",
+                        (title, chance_per_prize, discount_percent, idx)
+                    )
+        
+        # ذخیره‌ی نسخه‌ی قدیمی برای سازگاری با کد قدیمی (اگر نیاز باشد)
         self.set_setting("wheel_prizes", ",".join(str(p) for p in prizes))
 
 
