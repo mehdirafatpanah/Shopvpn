@@ -260,6 +260,7 @@ class WUIProvider(BasePanelProvider):
             "used_bytes": int(client.get("usedBytes") or 0),
             "data_limit_bytes": int(client.get("quotaBytes") or 0),
             "status": _STATUS.get(str(client.get("status")), "active"),
+            "user_limit": int(client.get("deviceLimit") or 0),
         }
 
     async def get_user(self, username: str) -> PanelUserResult:
@@ -360,25 +361,16 @@ class WUIProvider(BasePanelProvider):
             )
         return True
 
+    async def get_config_zip(self, username: str) -> bytes:
+        """زیپ خام کانفیگ‌های مشتری از W-UI؛ b"" یعنی مشتری فایلی ندارد."""
+        raw = await self._fetch_config_zip(username)
+        return raw
+
     async def get_config_files(self, username: str) -> list:
         """همه‌ی فایل‌های کانفیگ مشتری (هر دستگاه × هر host) از زیپ W-UI: [{filename, text, kind}]."""
-        async with self._session() as session:
-            client = await self._find(session, username)
-            url = f"{self._base()}/api/clients/{client['id']}/configs"
-            try:
-                async with session.request("GET", url, params={"format": "zip"}) as resp:
-                    raw = await resp.read()
-                    status = resp.status
-            except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
-                raise PanelError(f"خطا در اتصال به پنل: {exc or 'timeout'}") from exc
-        # کاربری که فقط ورودی نام‌کاربری/رمز دارد (OpenConnect/L2TP/...) فایل کانفیگ ندارد؛ پاسخ خالی/204/404 یعنی «بدون فایل»
-        # و نباید کل صفحه‌ی ساب را خراب کند.
-        if status in (204, 404) or (status < 400 and not raw):
+        raw = await self._fetch_config_zip(username)
+        if not raw:
             return []
-        if status >= 400:
-            raise http_error("دریافت فایل‌های کانفیگ", status, raw[:300].decode("utf-8", errors="replace"))
-        if len(raw) > _ZIP_MAX_BYTES:
-            raise PanelError("زیپ کانفیگ‌های W-UI بیش از حد بزرگ است.")
         try:
             archive = zipfile.ZipFile(io.BytesIO(raw))
         except zipfile.BadZipFile as exc:
@@ -397,6 +389,26 @@ class WUIProvider(BasePanelProvider):
                 if len(files) >= _ZIP_MAX_FILES:
                     break
         return files
+
+    async def _fetch_config_zip(self, username: str) -> bytes:
+        async with self._session() as session:
+            client = await self._find(session, username)
+            url = f"{self._base()}/api/clients/{client['id']}/configs"
+            try:
+                async with session.request("GET", url, params={"format": "zip"}) as resp:
+                    raw = await resp.read()
+                    status = resp.status
+            except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
+                raise PanelError(f"خطا در اتصال به پنل: {exc or 'timeout'}") from exc
+        # کاربری که فقط ورودی نام‌کاربری/رمز دارد (OpenConnect/L2TP/...) فایل کانفیگ ندارد؛ پاسخ خالی/204/404 یعنی «بدون فایل»
+        # و نباید کل صفحه‌ی ساب را خراب کند.
+        if status in (204, 404) or (status < 400 and not raw):
+            return b""
+        if status >= 400:
+            raise http_error("دریافت فایل‌های کانفیگ", status, raw[:300].decode("utf-8", errors="replace"))
+        if len(raw) > _ZIP_MAX_BYTES:
+            raise PanelError("زیپ کانفیگ‌های W-UI بیش از حد بزرگ است.")
+        return raw
 
     async def get_login_profiles(self, username: str) -> list:
         """ورودی‌های OpenConnect/L2TP/PPTP/IKEv2 مشتری (نام‌کاربری، رمز، PSK، آدرس...) از API پنل؛ هر مورد یک dict (login_profile)."""
