@@ -6108,6 +6108,9 @@ function productEditFormHtml(product, categories, panelServers, sshNodes) {
       <label class="field-label" style="display:block">📨 متن تحویل کانفیگ این محصول (اختیاری)
         <textarea class="input" id="pe-delivery-text" placeholder="پس از تحویل سرویس برای کاربر ارسال می‌شود. متغیرها: {product_name} و {order_id}. خالی = بدون متن اختصاصی" rows="3" maxlength="3500">${esc(product.delivery_text || '')}</textarea>
       </label>
+      <label class="field-label" style="display:block">⏱ تأخیر ارسال متن تحویل (ثانیه، ۰ تا ۶۰؛ ۰ = فوری)
+        <input class="input" id="pe-delivery-delay" type="number" min="0" max="60" step="1" style="max-width:110px" value="${Number(product.delivery_text_delay || 0)}">
+      </label>
       ${productProvisionFieldsHtml(panelServers, sshNodes, product)}
       <button class="btn btn-primary" id="pe-save">ذخیره</button>
     </div>`;
@@ -6127,7 +6130,7 @@ function openProductEditModal(product, categories, panelServers, sshNodes) {
       if (!prov.ok) return;
       const payload = {
         category_id: Number($('#pe-cat', b).value), name, price: disc.price, compare_price: disc.compare_price, discount_days: disc.discount_days, discount_max_uses: disc.discount_max_uses,
-        description: $('#pe-desc', b).value, btn_style: readProductBtnStyle(b, 'pe'), ai_description: $('#pe-ai-desc', b)?.value ?? '', delivery_text: $('#pe-delivery-text', b)?.value ?? '', duration_days: prov.duration_days, product_kind: prov.product_kind || 'config',
+        description: $('#pe-desc', b).value, btn_style: readProductBtnStyle(b, 'pe'), ai_description: $('#pe-ai-desc', b)?.value ?? '', delivery_text: $('#pe-delivery-text', b)?.value ?? '', delivery_text_delay: Math.min(60, Math.max(0, Math.round(Number($('#pe-delivery-delay', b)?.value) || 0))), duration_days: prov.duration_days, product_kind: prov.product_kind || 'config',
         source: prov.source,
       };
       if (prov.source === 'direct') {
@@ -6914,6 +6917,78 @@ function discountExtraFieldsPayload(b) {
     audience: $('#code-audience', b).value,
   };
 }
+function discountExtraFieldsFill(b, c) {
+  const set = (id, v) => { const el = $(id, b); if (el) el.value = (v === null || v === undefined) ? '' : v; };
+  set('#code-minpurchase', c.min_purchase);
+  set('#code-maxpurchase', c.max_purchase);
+  set('#code-maxdiscount', c.max_discount_amount);
+  set('#code-peruser', c.per_user_limit);
+  set('#code-audience', c.audience || 'all');
+  const first = $('#code-firstonly', b); if (first) first.checked = !!c.first_purchase_only;
+  const scope = $('#code-scope', b);
+  const ids = Array.isArray(c.product_ids) ? c.product_ids : [];
+  if (scope) {
+    if (ids.length) scope.value = 'mprod';
+    else if (c.product_id) scope.value = 'prod:' + c.product_id;
+    else if (c.category_id) scope.value = 'cat:' + c.category_id;
+    else scope.value = '';
+    const wrap = $('#code-mprod-wrap', b);
+    if (wrap) wrap.style.display = scope.value === 'mprod' ? '' : 'none';
+  }
+  $$('.code-mprod-item', b).forEach(i => { i.checked = ids.includes(Number(i.value)); });
+  if (c.expires_at) set('#code-expires', String(c.expires_at).slice(0, 10));
+}
+
+function openDiscountEditModal(c, categories, products) {
+  openModal('ویرایش کد تخفیف', `
+    <div class="form-grid">
+      <input class="input" id="code-value" placeholder="کد">
+      <label class="field" style="display:flex;align-items:center;gap:8px"><input type="checkbox" id="code-active"><span>فعال</span></label>
+      <div class="form-row">
+        <input class="input" id="code-percent" type="number" placeholder="درصد تخفیف">
+        <input class="input" id="code-fixed" type="number" placeholder="یا مبلغ ثابت">
+      </div>
+      <input class="input" id="code-maxuses" type="number" placeholder="سقف تعداد استفاده (۰=نامحدود)">
+      <div style="font-size:12px;opacity:.7">مصرف‌شده تا الان: ${fmt(c.used_count || 0)} — با ذخیره، از استفاده‌ی بعدی تنظیمات جدید اعمال می‌شود.</div>
+      ${discountExtraFieldsHtml(categories, products)}
+      <button class="btn btn-primary" id="code-save">ذخیره</button>
+    </div>`, (b, close) => {
+    discountExtraFieldsBindScope(b);
+    $('#code-value', b).value = c.code || '';
+    $('#code-active', b).checked = !!c.is_active;
+    $('#code-percent', b).value = c.percent || '';
+    $('#code-fixed', b).value = c.fixed_amount || '';
+    $('#code-maxuses', b).value = c.max_uses || 0;
+    discountExtraFieldsFill(b, c);
+    $('#code-save', b).addEventListener('click', async () => {
+      const code = $('#code-value', b).value.trim();
+      if (!code) return toast('کد را وارد کن.', true);
+      const percent = Number($('#code-percent', b).value) || null;
+      const fixed = Number($('#code-fixed', b).value) || null;
+      if (!percent && !fixed) return toast('درصد یا مبلغ ثابت را وارد کن.', true);
+      if (percent && fixed) return toast('فقط یکی از درصد یا مبلغ ثابت را وارد کن.', true);
+      try {
+        const payload = {
+          code, percent, fixed_amount: fixed,
+          max_uses: Number($('#code-maxuses', b).value) || 0,
+          is_active: $('#code-active', b).checked,
+          ...discountExtraFieldsPayload(b),
+        };
+        // تاریخ دست‌نخورده؛ زمان دقیق انقضای اصلی (مثلاً کدهای ساعتی گردونه/یادآور) حفظ شود
+        if (c.expires_at && $('#code-expires', b).value === String(c.expires_at).slice(0, 10)) payload.expires_at = c.expires_at;
+        await apiPut(`/discounts/${c.id}`, payload);
+        toast('کد تخفیف ذخیره شد.'); close(); renderDiscounts();
+      } catch (e) { handleErr(e); }
+    });
+  });
+}
+
+function bindDiscountEditButtons(codes, categories, products) {
+  $$('[data-edit-code]', content()).forEach(btn => btn.addEventListener('click', () => {
+    const c = codes.find(x => String(x.id) === btn.dataset.editCode);
+    if (c) openDiscountEditModal(c, categories, products);
+  }));
+}
 function discountConstraintsLine(c, categories, products) {
   const parts = [];
   if (c.min_purchase) parts.push(`حداقل خرید ${fmt(c.min_purchase)}ت`);
@@ -7006,7 +7081,8 @@ async function renderDiscounts() {
         <td class="mono">${c.max_uses ? fmt(c.max_uses) : 'نامحدود'}</td>
         <td class="mono">${fmt(c.used_count)}</td>
         <td>${c.is_active ? '<span class="badge badge-approved">فعال</span>' : '<span class="badge badge-rejected">غیرفعال</span>'}</td>
-        <td><button class="btn btn-sm" data-toggle="${c.id}">${c.is_active ? 'غیرفعال' : 'فعال'}</button>
+        <td><button class="btn btn-sm" data-edit-code="${c.id}">ویرایش</button>
+        <button class="btn btn-sm" data-toggle="${c.id}">${c.is_active ? 'غیرفعال' : 'فعال'}</button>
         <button class="btn btn-danger btn-sm" data-del="${c.id}">حذف</button></td>
       </tr>`).join('') || '<tr><td colspan="7" class="empty-state">کدی ثبت نشده</td></tr>'}</tbody>
     </table></div></div>
@@ -7039,6 +7115,7 @@ async function renderDiscounts() {
       } catch (e) { handleErr(e); }
     });
   }));
+  bindDiscountEditButtons(codes, categories, products);
   $$('[data-toggle]', content()).forEach(b => b.addEventListener('click', async () => {
     try { await apiPost(`/discounts/${b.dataset.toggle}/toggle`); renderDiscounts(); } catch (e) { handleErr(e); }
   }));
@@ -7067,6 +7144,7 @@ function renderDiscountsBento(codes, categories, products) {
           ${discountConstraintsLine(c, categories, products) ? `<div class="bn-row-sub" style="font-size:11px">${discountConstraintsLine(c, categories, products)}</div>` : ''}
           ${bnPill(c.is_active ? 'فعال' : 'غیرفعال', c.is_active ? 'ok' : 'no')}
           <div style="display:flex;gap:8px;margin-top:6px">
+            <button class="bn-btn bn-btn-ghost" data-edit-code="${c.id}">ویرایش</button>
             <button class="bn-btn bn-btn-ghost" data-toggle="${c.id}">${c.is_active ? 'غیرفعال' : 'فعال'}</button>
             <button class="bn-btn bn-btn-no" data-del="${c.id}">حذف</button>
           </div>
@@ -7102,6 +7180,7 @@ function renderDiscountsBento(codes, categories, products) {
       } catch (e) { handleErr(e); }
     });
   }));
+  bindDiscountEditButtons(codes, categories, products);
   $$('[data-toggle]', content()).forEach(b => b.addEventListener('click', async () => {
     try { await apiPost(`/discounts/${b.dataset.toggle}/toggle`); renderDiscounts(); } catch (e) { handleErr(e); }
   }));
@@ -7149,7 +7228,8 @@ function renderDiscountsBrutalist(codes, categories, products) {
             <span class="bru-flag ${c.is_active ? 'bru-flag-ok' : 'bru-flag-no'}" style="align-self:flex-start">${c.is_active ? 'فعال' : 'غیرفعال'}</span>
           </div>
           <div class="bru-coupon-actions">
-            <button class="btn btn-sm" data-toggle="${c.id}">${c.is_active ? 'غیرفعال' : 'فعال'}</button>
+            <button class="btn btn-sm" data-edit-code="${c.id}">ویرایش</button>
+        <button class="btn btn-sm" data-toggle="${c.id}">${c.is_active ? 'غیرفعال' : 'فعال'}</button>
             <button class="btn btn-danger btn-sm" data-del="${c.id}">حذف</button>
           </div>
         </div>
@@ -7184,6 +7264,7 @@ function renderDiscountsBrutalist(codes, categories, products) {
       } catch (e) { handleErr(e); }
     });
   }));
+  bindDiscountEditButtons(codes, categories, products);
   $$('[data-toggle]', content()).forEach(b => b.addEventListener('click', async () => {
     try { await apiPost(`/discounts/${b.dataset.toggle}/toggle`); renderDiscounts(); } catch (e) { handleErr(e); }
   }));
@@ -8176,17 +8257,29 @@ async function renderSalesSettings() {
       <label class="field"><span>مبلغ شارژ (تومان)</span><input class="input" data-fkey="ref_ib_amount" type="number" value="${referral.invite_bonus_amount}"></label>
       <label class="field"><span>سقف تعداد دعوت‌های مشمول (۰ = نامحدود)</span><input class="input" data-fkey="ref_ib_max" type="number" value="${referral.invite_bonus_max_count}"></label>
 
+      <div class="card-sub" style="margin:16px 0 4px"><b>🖼 تصویر پیام دعوت</b></div>
+      <div class="card-sub">این تصویر همراه لینک رفرال خودِ هر کاربر برایش ارسال می‌شود تا هر دو را با هم اشتراک بگذارد. (حداکثر ۸ مگابایت)</div>
+      <img id="ref-image-preview" alt="" style="display:none;max-width:200px;border-radius:12px;margin:8px 0">
+      <input type="file" accept="image/*" id="ref-image-file" class="input" style="margin-top:6px">
+      <div style="display:flex;gap:8px;margin-top:8px">
+        <button type="button" class="btn btn-sm" id="ref-image-upload">آپلود</button>
+        <button type="button" class="btn btn-sm" id="ref-image-remove" style="display:none">حذف تصویر</button>
+      </div>
+      <div class="card-sub">آپلود/حذف تصویر بلافاصله اعمال می‌شود (نیازی به دکمه‌ی ذخیره نیست).</div>
+
       <button class="btn btn-primary btn-sm" id="save-referral" style="margin-top:12px">ذخیره همه‌ی تنظیمات رفرال</button>
     </div>
 
     <div class="card">
       <h3>🎰 گردونه‌ی شانس</h3>
       <label class="field field-row"><span>فعال</span>${_swSpan('wheel_enabled', wheel.enabled)}</label>
-      <label class="field"><span>درصد برد</span><input class="input" data-fkey="wheel_win_percent" type="number" value="${wheel.win_percent}"></label>
-      <label class="field"><span>جوایز (٪ تخفیف، با کاما جدا کن)</span><input class="input" data-fkey="wheel_prizes" type="text" value="${(wheel.prizes || []).join(', ')}"></label>
-      <label class="field"><span>اعتبار کد (ساعت)</span><input class="input" data-fkey="wheel_expiry_hours" type="number" value="${wheel.code_expiry_hours}"></label>
+      <label class="field"><span>اعتبار کد (ساعت)</span><input class="input" data-fkey="wheel_expiry_hours" type="number" value="${wheel.expiry_hours}"></label>
       <label class="field"><span>فاصله‌ی بین دو چرخش (ساعت)</span><input class="input" data-fkey="wheel_cooldown_hours" type="number" value="${wheel.cooldown_hours}"></label>
       <button class="btn btn-primary btn-sm" id="save-wheel">ذخیره</button>
+      <h4 style="margin:16px 0 4px">🎁 جوایز گردونه</h4>
+      <div class="card-sub" id="wheel-chance-total" style="margin-bottom:8px"></div>
+      <div id="wheel-prizes-list"></div>
+      <button class="btn btn-sm" id="add-wheel-prize" style="margin-top:8px">➕ افزودن جایزه</button>
     </div>
 
     <div class="card">
@@ -8325,6 +8418,35 @@ async function renderSalesSettings() {
   const root = content();
   _bindSwitches(root);
 
+  (function wireReferralImage() {
+    const img = $('#ref-image-preview', root), rm = $('#ref-image-remove', root);
+    const up = $('#ref-image-upload', root), fileEl = $('#ref-image-file', root);
+    const show = (st) => {
+      if (st && st.has && st.image) { img.src = st.image; img.style.display = ''; rm.style.display = ''; }
+      else { img.style.display = 'none'; rm.style.display = 'none'; }
+    };
+    apiGet('/settings/referral-image').then(show).catch(handleErr);
+    up.addEventListener('click', async () => {
+      const file = fileEl.files[0];
+      if (!file) { toast('ابتدا یک تصویر انتخاب کن.', true); return; }
+      const fd = new FormData();
+      fd.append('photo', file);
+      up.disabled = true;
+      try {
+        const res = await fetch('/api/settings/referral-image', { method: 'POST', credentials: 'include', body: fd });
+        const data = await res.json();
+        if (!res.ok) throw new Error(formatApiError(data.detail));
+        fileEl.value = '';
+        show(data);
+        toast('تصویر پیام دعوت ذخیره شد.');
+      } catch (e) { toast(e.message, true); }
+      finally { up.disabled = false; }
+    });
+    rm.addEventListener('click', async () => {
+      try { show(await apiDelete('/settings/referral-image')); toast('تصویر حذف شد.'); } catch (e) { handleErr(e); }
+    });
+  })();
+
   $('#save-referral').addEventListener('click', async () => {
     try {
       await apiPost('/settings/referral', {
@@ -8343,15 +8465,101 @@ async function renderSalesSettings() {
   });
 
   $('#save-wheel').addEventListener('click', async () => {
-    const prizes = (_val(root, 'wheel_prizes') || '').split(',').map(s => Number(s.trim())).filter(n => n > 0);
     try {
       await apiPost('/settings/wheel', {
-        enabled: _swOn(root, 'wheel_enabled'), win_percent: _num(root, 'wheel_win_percent'),
-        prizes, expiry_hours: _num(root, 'wheel_expiry_hours'), cooldown_hours: _num(root, 'wheel_cooldown_hours'),
+        enabled: _swOn(root, 'wheel_enabled'),
+        expiry_hours: _num(root, 'wheel_expiry_hours'), cooldown_hours: _num(root, 'wheel_cooldown_hours'),
       });
       toast('تنظیمات گردونه ذخیره شد.');
     } catch (e) { handleErr(e); }
   });
+
+  // جوایز گردونه: همان جدول wheel_prizes که ربات هم می‌خواند؛ هر بار از سرور تازه خوانده می‌شود.
+  const _wpChance = c => (Number(c) || 0).toLocaleString('fa-IR', { maximumFractionDigits: 2 });
+  function renderWheelPrizes(w) {
+    const box = $('#wheel-prizes-list', root);
+    const prizes = w.prizes || [];
+    $('#wheel-chance-total', root).textContent = `مجموع شانس جوایز فعال: ${_wpChance(w.chance_total)}٪ (باقی‌مانده = باخت)`;
+    if (!prizes.length) { box.innerHTML = '<div class="card-sub">هنوز هیچ جایزه‌ای تعریف نشده.</div>'; return; }
+    box.innerHTML = prizes.map(p => `
+      <div class="row-item" style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between;padding:8px 0;border-bottom:1px solid var(--border,#333)">
+        <div>
+          <b>${p.is_active ? '🟢' : '🔴'} ${p.kind === 'config' ? '🛰 ' + esc(p.title) : '🎟 کد تخفیف ' + esc(String(p.discount_percent)) + '٪'}</b>
+          <div class="card-sub">شانس: ${_wpChance(p.chance)}٪${p.kind === 'config' ? ` · ${_tpVol(p.volume_mb)} / ${_tpDur(p.duration_hours)} · پنل: ${esc(p.panel_name || '—')} · پیشوند: ${esc(p.name_prefix || '')}` : ''}</div>
+        </div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap">
+          <button class="btn btn-sm" data-wp-edit="${p.id}">ویرایش</button>
+          <button class="btn btn-sm" data-wp-toggle="${p.id}">${p.is_active ? 'غیرفعال کن' : 'فعال کن'}</button>
+          <button class="btn btn-sm btn-danger" data-wp-del="${p.id}">حذف</button>
+        </div>
+      </div>
+    `).join('');
+    $$('[data-wp-edit]', box).forEach(b => b.addEventListener('click', () => openWheelPrizeForm(prizes.find(p => p.id === Number(b.dataset.wpEdit)))));
+    $$('[data-wp-toggle]', box).forEach(b => b.addEventListener('click', async () => {
+      const p = prizes.find(x => x.id === Number(b.dataset.wpToggle));
+      try { await apiPut(`/settings/wheel/prizes/${p.id}`, { is_active: !p.is_active }); await reloadWheelPrizes(); } catch (e) { handleErr(e); await reloadWheelPrizes(); }
+    }));
+    $$('[data-wp-del]', box).forEach(b => b.addEventListener('click', async () => {
+      if (!confirm('این جایزه حذف شود؟')) return;
+      try { await apiDelete(`/settings/wheel/prizes/${b.dataset.wpDel}`); await reloadWheelPrizes(); } catch (e) { handleErr(e); }
+    }));
+  }
+  async function reloadWheelPrizes() { renderWheelPrizes(await apiGet('/settings/wheel')); }
+
+  function openWheelPrizeForm(prize) {
+    const isEdit = !!prize;
+    openModal(isEdit ? 'ویرایش جایزه‌ی گردونه' : 'افزودن جایزه‌ی گردونه', `
+      <div class="form-grid">
+        ${isEdit ? '' : `<label class="field"><span>نوع جایزه</span><select class="input" id="wpf-kind"><option value="discount">🎟 کد تخفیف</option><option value="config">🛰 کانفیگ هدیه</option></select></label>`}
+        <div id="wpf-discount" ${isEdit && prize.kind !== 'discount' ? 'style="display:none"' : ''}>
+          ${isEdit ? '' : '<label class="field"><span>درصد تخفیف (۱ تا ۱۰۰)</span><input class="input" id="wpf-percent" type="number" value="10"></label>'}
+        </div>
+        <div id="wpf-config" style="display:none">
+          <label class="field"><span>نام جایزه</span><input class="input" id="wpf-title" value="${isEdit ? esc(prize.title) : ''}"></label>
+          ${isEdit ? '' : `
+          <label class="field"><span>پیشوند نام کاربری (فقط حروف/عدد انگلیسی)</span><input class="input" id="wpf-prefix" style="direction:ltr;text-align:left" value="gift"></label>
+          <label class="field"><span>سرور پنل</span><select class="input" id="wpf-panel">${panelServers.map(sv => `<option value="${sv.id}">${esc(sv.name)}</option>`).join('')}</select></label>
+          <label class="field"><span>حجم (مگابایت - برای ۱ گیگ عدد 1024)</span><input class="input" id="wpf-volume" type="number" value="1024"></label>
+          <label class="field"><span>مدت (ساعت - برای ۱ روز عدد 24)</span><input class="input" id="wpf-hours" type="number" value="24"></label>`}
+        </div>
+        <label class="field"><span>درصد شانس در هر چرخش (مثلاً 5 یا 2.5)</span><input class="input" id="wpf-chance" type="number" step="0.01" value="${isEdit ? prize.chance : 5}"></label>
+        <button class="btn btn-primary btn-sm" id="wpf-save">ذخیره</button>
+      </div>
+    `, (body, close) => {
+      const kindSel = body.querySelector('#wpf-kind');
+      const syncKind = () => {
+        const kind = isEdit ? prize.kind : kindSel.value;
+        body.querySelector('#wpf-discount').style.display = kind === 'discount' ? '' : 'none';
+        body.querySelector('#wpf-config').style.display = kind === 'config' ? '' : 'none';
+      };
+      if (kindSel) kindSel.addEventListener('change', syncKind);
+      syncKind();
+      body.querySelector('#wpf-save').addEventListener('click', async () => {
+        const chance = Number(body.querySelector('#wpf-chance').value);
+        try {
+          if (isEdit) {
+            const upd = { chance };
+            if (prize.kind === 'config') upd.title = body.querySelector('#wpf-title').value.trim();
+            await apiPut(`/settings/wheel/prizes/${prize.id}`, upd);
+          } else if (kindSel.value === 'discount') {
+            await apiPost('/settings/wheel/prizes', { kind: 'discount', chance, discount_percent: Number(body.querySelector('#wpf-percent').value) || 0 });
+          } else {
+            if (!panelServers.length) { toast('اول باید حداقل یک سرور پنل فعال ثبت کنی.', true); return; }
+            await apiPost('/settings/wheel/prizes', {
+              kind: 'config', chance, title: body.querySelector('#wpf-title').value.trim(),
+              name_prefix: body.querySelector('#wpf-prefix').value.trim(), panel_server_id: Number(body.querySelector('#wpf-panel').value),
+              volume_mb: Number(body.querySelector('#wpf-volume').value) || 0, duration_hours: Number(body.querySelector('#wpf-hours').value) || 0,
+            });
+          }
+          close();
+          toast('جایزه ذخیره شد.');
+          await reloadWheelPrizes();
+        } catch (e) { handleErr(e); }
+      });
+    });
+  }
+  renderWheelPrizes(wheel);
+  $('#add-wheel-prize', root).addEventListener('click', () => openWheelPrizeForm(null));
 
   $('#save-renewal').addEventListener('click', async () => {
     try {
@@ -11257,6 +11465,10 @@ async function openPanelAdvancedModal(serverId) {
       <fieldset style="border:1px solid rgba(128,128,128,.25);border-radius:10px;padding:10px;display:flex;flex-direction:column;gap:10px">
         <legend style="font-size:12px;padding:0 6px">تنظیمات سرور</legend>
         ${chk('pa-target', '📍 مقصد انتقال لوکیشن (کاربران بتوانند به این سرور منتقل شوند)', s.allow_transfer_target)}
+        ${chk('pa-buy', '🛒 خرید جدید روی این پنل (خاموش = فروش اشتراک جدید بسته می‌شود)', s.allow_buy)}
+        ${chk('pa-renew', '🔄 تمدید سرویس‌های این پنل (خاموش = تمدید بسته می‌شود)', s.allow_renew)}
+        ${chk('pa-single', '📋 دکمه «کانفیگ‌های تکی» برای سرویس‌های این پنل', s.allow_single_config)}
+        ${s.is_wui ? chk('pa-wui-zip', '📦 ارسال فایل ZIP (روشن = ربات زیپ کانفیگ‌ها را همان‌طور که هست می‌فرستد؛ خاموش = فایل‌ها را از زیپ بیرون می‌آورد و جدا برای کاربر می‌فرستد)', s.wui_send_zip) : ''}
         ${chk('pa-dsub', '🔗 لینک ساب اختصاصی برای این پنل', s.dsub_enabled, s.dsub_required ? 'disabled' : '')}
         <div style="font-size:11px;opacity:.65">${s.dsub_required ? 'این نوع پنل بدون ساب اختصاصی کار نمی‌کند؛ همیشه روشن است.' : 'با خاموش‌بودن، سرویس‌های تک‌پنلی این پنل لینک خود پنل را می‌گیرند و این پنل در محصول چندپنلی/نودی/ترکیبی و Pay As You Go قابل استفاده نیست.'}</div>
         ${chk('pa-onhold', '⏱ انقضا از اولین اتصال (On-hold)', s.start_on_first_use, s.onhold_supported ? '' : 'disabled')}
@@ -11303,10 +11515,14 @@ async function openPanelAdvancedModal(serverId) {
       const max = Number($('#pa-max', body).value || 0);
       const payload = {
         allow_transfer_target: $('#pa-target', body).checked,
+        allow_buy: $('#pa-buy', body).checked,
+        allow_renew: $('#pa-renew', body).checked,
+        allow_single_config: $('#pa-single', body).checked,
         dsub_enabled: $('#pa-dsub', body).checked,
         transfer_price: Number($('#pa-price', body).value || 0),
         socks_proxy: $('#pa-socks', body).value.trim(),
       };
+      if (s.is_wui) payload.wui_send_zip = $('#pa-wui-zip', body).checked;
       if (s.onhold_supported) payload.start_on_first_use = $('#pa-onhold', body).checked;
       if (max > 0) payload.max_services = max; else payload.clear_max_services = true;
       btn.disabled = true;
@@ -13209,6 +13425,8 @@ async function collectAndSaveSettings(root, btn) {
   }
 
   for (const it of items) {
+    if (it.key === 'dsub_custom_btn_url' && !validSubBtnUrl(it.value)) { toast('لینک دکمه دلخواه باید با https:// یا http:// یا tg:// شروع شود و فاصله نداشته باشد.'); return; }
+    if (it.key === 'dsub_custom_btn_title' && it.value.trim().length > 40) { toast('عنوان دکمه دلخواه حداکثر ۴۰ نویسه باشد.'); return; }
     if (it.key === 'dsub_accent_color' || it.key === 'dsub_secondary_color') {
       const h = normalizeHex(it.value);
       if (!h) { toast('رنگ نامعتبر است؛ کد HEX باید شش رقمی مثل #6366F1 باشد.'); return; }
@@ -15165,7 +15383,8 @@ document.addEventListener('click', async e => {
 
 // تنظیمات کامل صفحه لینک ساب اختصاصی؛ تنها مرجع این تنظیمات (تب «شخصی‌سازی وب»).
 // فقط یک iframe پیش‌نمایش (#sub-page-preview-frame) در کل پنل وجود دارد.
-const SUB_PAGE_KEYS = ['dsub_accent_color', 'dsub_apps_hidden', 'dsub_apps_rec', 'dsub_base_url', 'dsub_brand', 'dsub_cache_ttl', 'dsub_card_style', 'dsub_custom_apps', 'dsub_custom_template', 'dsub_custom_template_enabled', 'dsub_density', 'dsub_enabled', 'dsub_expired_placeholder', 'dsub_expired_text', 'dsub_faq', 'dsub_footer_text', 'dsub_info_line', 'dsub_info_line_text', 'dsub_limited_text', 'dsub_log_enabled', 'dsub_logo_url', 'dsub_main_app_show', 'dsub_main_app_title', 'dsub_main_apps', 'dsub_notice', 'dsub_profile_title', 'dsub_secondary_color', 'dsub_show_apps', 'dsub_show_chart', 'dsub_show_configs', 'dsub_show_faq', 'dsub_show_qr', 'dsub_style', 'dsub_support_url', 'dsub_theme', 'dsub_update_interval', 'dsub_usage_sampling', 'dsub_web_page'];
+const validSubBtnUrl = (v) => { v = String(v || '').trim(); return !v || (v.length <= 500 && /^(https?|tg):\/\/\S+$/i.test(v)); };
+const SUB_PAGE_KEYS = ['dsub_accent_color', 'dsub_apps_hidden', 'dsub_apps_rec', 'dsub_base_url', 'dsub_brand', 'dsub_cache_ttl', 'dsub_card_style', 'dsub_custom_apps', 'dsub_custom_btn_title', 'dsub_custom_btn_url', 'dsub_custom_template', 'dsub_custom_template_enabled', 'dsub_density', 'dsub_enabled', 'dsub_expired_placeholder', 'dsub_expired_text', 'dsub_faq', 'dsub_footer_text', 'dsub_info_line', 'dsub_info_line_text', 'dsub_limited_text', 'dsub_log_enabled', 'dsub_logo_url', 'dsub_main_app_show', 'dsub_main_app_title', 'dsub_main_apps', 'dsub_notice', 'dsub_profile_title', 'dsub_secondary_color', 'dsub_show_apps', 'dsub_show_chart', 'dsub_show_configs', 'dsub_show_faq', 'dsub_show_qr', 'dsub_style', 'dsub_support_url', 'dsub_theme', 'dsub_update_interval', 'dsub_usage_sampling', 'dsub_web_page'];
 // ---------------------------------------------------------------------------
 // مدیریت ساب مرکزی و ساب‌های اختصاصی (هر ساب: دامنه + SSL + پنل‌ها + شخصی‌سازی مستقل)
 // ---------------------------------------------------------------------------
@@ -15344,6 +15563,8 @@ async function bindDsubProfiles(root) {
           if (key in synced && readVal(el) === synced[key]) return;
           if (own.has(key) && !reset.has(key)) values[key] = readVal(el);
         });
+        if ('dsub_custom_btn_url' in values && !validSubBtnUrl(values.dsub_custom_btn_url)) { toast('لینک دکمه باید با https:// یا http:// یا tg:// شروع شود و فاصله نداشته باشد.', true); return; }
+        if ('dsub_custom_btn_title' in values && values.dsub_custom_btn_title.trim().length > 40) { toast('عنوان دکمه حداکثر ۴۰ نویسه باشد.', true); return; }
         for (const k of ['dsub_accent_color', 'dsub_secondary_color']) { if (k in values) { const h = normalizeHex(values[k]); if (!h) { toast('رنگ نامعتبر است؛ مثل #6366F1 بنویس.', true); return; } values[k] = h; } }
         const saveBtn = $('#dsp-set-save', body);
         const previousLabel = saveBtn.textContent;
@@ -15516,6 +15737,7 @@ function subPageSettingsHtml(s, opts = {}) {
     <div class="card" style="margin-bottom:16px"><div class="card-head"><h3>🏷️ برندینگ و اطلاعات</h3></div><div class="form-grid">
       ${field('dsub_brand','نام برند صفحه')}${field('dsub_logo_url','آدرس لوگو (HTTPS)')}
       ${area('dsub_notice','اعلان بالای صفحه')}${field('dsub_support_url','لینک پشتیبانی')}
+      ${field('dsub_custom_btn_title','عنوان دکمه دلخواه (خالی = بدون دکمه)')}${field('dsub_custom_btn_url','لینک دکمه دلخواه (https:// یا tg://)')}
       ${field('dsub_footer_text','متن پایین صفحه')}
     </div></div>
     <div class="card" style="margin-bottom:16px"><div class="card-head"><h3>🧩 بخش‌های قابل نمایش</h3></div><div class="form-grid">
@@ -15702,6 +15924,7 @@ function bindSubscriptionLivePreview(root) {
     brand: get('dsub_brand') || get('store_name') || 'ShopVPN',
     logo: get('dsub_logo_url') || '',
     notice: get('dsub_notice'),
+    btn: { t: get('dsub_custom_btn_title').trim(), u: get('dsub_custom_btn_url').trim() },
     support: get('dsub_support_url') || '',
     footer: get('dsub_footer_text'),
     theme: get('dsub_theme') || 'auto', style: get('dsub_style') || 'minimal', accent: get('dsub_accent_color') || '#6366F1', secondary: get('dsub_secondary_color') || '#06B6D4', cardStyle: get('dsub_card_style') || 'rounded', density: get('dsub_density') || 'comfortable',

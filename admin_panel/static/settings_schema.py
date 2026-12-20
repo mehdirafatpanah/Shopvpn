@@ -27,12 +27,35 @@ SETTINGS_FORM_SECTIONS = [
         "title": "📝 محتوا و متن‌ها",
         "groups": [
             {
+                "title": "📨 قالب پیام تحویل کانفیگ بر اساس نوع پنل",
+                "fields": [
+                    {"key": "delivery_message_template_default", "label": "قالب تحویل — عمومی", "type": "textarea"},
+                    {"key": "delivery_message_template_pasarguard", "label": "قالب تحویل — PasarGuard", "type": "textarea"},
+                    {"key": "delivery_message_template_3xui", "label": "قالب تحویل — 3X-UI", "type": "textarea"},
+                    {"key": "delivery_message_template_marzban", "label": "قالب تحویل — Marzban", "type": "textarea"},
+                    {"key": "delivery_message_template_marzneshin", "label": "قالب تحویل — Marzneshin", "type": "textarea"},
+                    {"key": "delivery_message_template_hiddify", "label": "قالب تحویل — Hiddify", "type": "textarea"},
+                    {"key": "delivery_message_template_alireza", "label": "قالب تحویل — Alireza", "type": "textarea"},
+                    {"key": "delivery_message_template_rebecca", "label": "قالب تحویل — Rebecca", "type": "textarea"},
+                    {"key": "delivery_message_template_sui", "label": "قالب تحویل — SUI", "type": "textarea"},
+                    {"key": "delivery_message_template_wgdashboard", "label": "قالب تحویل — WGDashboard", "type": "textarea"},
+                    {"key": "delivery_message_template_mikrotik", "label": "قالب تحویل — MikroTik", "type": "textarea"},
+                    {"key": "delivery_message_template_ibsng", "label": "قالب تحویل — IBSng", "type": "textarea"},
+                    {"key": "delivery_message_template_wui", "label": "قالب تحویل — WUI", "type": "textarea"},
+                    {"key": "delivery_message_template_stealth", "label": "قالب تحویل — Stealth", "type": "textarea"},
+                    {"key": "delivery_message_template_doctordns", "label": "قالب تحویل — Doctor DNS", "type": "textarea"},
+                ],
+            },
+            {
                 "title": "متن‌های پایه",
                 "fields": [
                     {"key": "store_name", "label": "نام فروشگاه", "type": "text"},
                     {"key": "welcome_text", "label": "متن خوش‌آمدگویی (شروع ربات)", "type": "textarea"},
                     {"key": "contact_text", "label": "متن ابتدای بخش ارتباط با پشتیبانی", "type": "textarea"},
                     {"key": "after_buy_text", "label": "متن راهنمای پرداخت (بعد از انتخاب محصول)", "type": "textarea"},
+                    {"key": "miniapp_button_text", "label": "نام دکمه فروشگاه در منوی اصلی ربات", "type": "text"},
+                    {"key": "miniapp_button_style", "label": "رنگ دکمه فروشگاه", "type": "select", "options": [["", "پیش‌فرض"], ["primary", "آبی"], ["success", "سبز"], ["danger", "قرمز"]]},
+                    {"key": "miniapp_menu_button_text", "label": "نام دکمه فروشگاه کنار کادر پیام تلگرام", "type": "text"},
                 ],
             },
         ],
@@ -48,7 +71,24 @@ SETTINGS_FORM_SECTIONS = [
                     {"key": "card_bank_name", "label": "نام بانک", "type": "text"},
                 ],
             },
-
+            {
+                "title": "🔗 برندینگ صفحه لینک ساب",
+                "fields": [
+                    {"key": "dsub_brand", "label": "نام برند صفحه لینک ساب", "type": "text"},
+                    {"key": "dsub_logo_url", "label": "لوگوی صفحه لینک ساب", "type": "text"},
+                    {"key": "dsub_notice", "label": "اعلان بالای صفحه", "type": "textarea"},
+                    {"key": "dsub_support_url", "label": "لینک پشتیبانی صفحه ساب", "type": "text"},
+                    {"key": "dsub_custom_btn_title", "label": "عنوان دکمه دلخواه صفحه ساب (خالی = بدون دکمه)", "type": "text"},
+                    {"key": "dsub_custom_btn_url", "label": "لینک دکمه دلخواه صفحه ساب (https:// یا tg://)", "type": "text"},
+                    {"key": "dsub_footer_text", "label": "متن پایین صفحه", "type": "text"},
+                    {"key": "dsub_theme", "label": "تم صفحه ساب", "type": "select", "options": [["auto", "خودکار"], ["light", "روشن"], ["dark", "تیره"]]},
+                    {"key": "dsub_show_configs", "label": "نمایش کانفیگ‌ها", "type": "bool"},
+                    {"key": "dsub_show_chart", "label": "نمایش نمودار مصرف", "type": "bool"},
+                    {"key": "dsub_show_qr", "label": "نمایش QR", "type": "bool"},
+                    {"key": "dsub_show_apps", "label": "نمایش برنامه‌ها", "type": "bool"},
+                    {"key": "dsub_show_faq", "label": "نمایش بخش عیب‌یابی", "type": "bool"},
+                ],
+            },
             {
                 "title": "قابلیت ۸۶: انقضای سفارش‌های رهاشده با کد تخفیف",
                 "fields": [
@@ -160,6 +200,23 @@ SETTINGS_FORM_SECTIONS = [
                 ],
             },
             {
+                "title": "🏷 برندینگ و ظاهر فروشگاه وب",
+                "fields": [
+                    {"key": "web_store_logo", "label": "آدرس لوگوی فروشگاه وب (فقط HTTPS)", "type": "text"},
+                    {"key": "web_store_tagline", "label": "شعار فروشگاه", "type": "text"},
+                    {"key": "web_store_primary_color", "label": "رنگ اصلی فروشگاه (HEX مثل #6366F1)", "type": "text"},
+                    {"key": "web_store_theme", "label": "حالت رنگ فروشگاه وب", "type": "select", "options": [["auto", "خودکار"], ["light", "روشن"], ["dark", "تیره"]]},
+                    {"key": "web_store_support_url", "label": "لینک پشتیبانی فروشگاه", "type": "text"},
+                ],
+            },
+            {
+                "title": "🔎 سئو و عنوان صفحه فروشگاه وب (فارسی)",
+                "fields": [
+                    {"key": "web_store_seo_title", "label": "عنوان صفحه (Title)", "type": "text"},
+                    {"key": "web_store_seo_description", "label": "توضیح صفحه (Description)", "type": "textarea"},
+                ],
+            },
+            {
                 "title": "🧊 جلوه سه‌بعدی فروشگاه وب (صفحه اصلی)",
                 "fields": [
                     {"key": "web_3d_mode", "label": "حالت سه‌بعدی", "type": "select", "options": [["off", "خاموش (سبک‌ترین)"], ["cinema", "سینمایی"], ["particles", "ذرات و سپر"], ["globe", "کره زمین"], ["network", "شبکه گره‌ها"], ["tunnel", "تونل سرعت"], ["waves", "موج‌های سه‌بعدی"]]},
@@ -248,9 +305,7 @@ SALES_SETTINGS_STATIC_CARDS = [
         "load_url": "/api/settings/wheel", "submit_url": "/api/settings/wheel",
         "fields": [
             {"key": "enabled", "label": "فعال", "type": "bool"},
-            {"key": "win_percent", "label": "درصد برد", "type": "number"},
-            {"key": "prizes", "label": "جوایز (٪ تخفیف، با کاما جدا کن)", "type": "number_list"},
-            {"key": "code_expiry_hours", "label": "اعتبار کد (ساعت)", "type": "number"},
+            {"key": "expiry_hours", "label": "اعتبار کد (ساعت)", "type": "number"},
             {"key": "cooldown_hours", "label": "فاصله‌ی بین دو چرخش (ساعت)", "type": "number"},
         ],
     },
