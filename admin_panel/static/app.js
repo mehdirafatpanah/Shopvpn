@@ -562,17 +562,8 @@ function applyResellerTierChrome() {
 }
 
 /* ---- وضعیت منو: گروه‌های جمع‌شده + عبارت جستجو ---- */
-let NAV_COLLAPSED = new Set();
-try {
-  const _savedCollapsed = localStorage.getItem('admin_nav_collapsed');
-  NAV_COLLAPSED = _savedCollapsed === null
-    ? new Set(NAV_GROUPS.map(g => g.id).filter(id => id !== 'overview'))
-    : new Set(JSON.parse(_savedCollapsed || '[]'));
-} catch (e) {}
+let NAV_OPEN;
 let NAV_QUERY = '';
-function saveNavCollapsed() {
-  try { localStorage.setItem('admin_nav_collapsed', JSON.stringify([...NAV_COLLAPSED])); } catch (e) {}
-}
 // یکسان‌سازی نوشتار فارسی/عربی برای جستجو (ی/ي، ک/ك، نیم‌فاصله)
 const navNorm = s => String(s || '').toLowerCase().replace(/ي/g, 'ی').replace(/ك/g, 'ک').replace(/‌/g, ' ').trim();
 
@@ -601,7 +592,7 @@ function renderNav() {
       });
       if (!items.length) return;
     }
-    const collapsed = !q && NAV_COLLAPSED.has(g.id) && g.id !== activeGroup;
+    const collapsed = !q && g.id !== (NAV_OPEN === undefined ? activeGroup : NAV_OPEN);
     const groupCount = items.reduce((s, n) => s + (NOTIF_COUNTS[n.key] || 0), 0);
     html += `<div class="nav-section nav-group-head ${collapsed ? 'is-collapsed' : ''}" data-group="${g.id}" role="button" tabindex="0" aria-expanded="${collapsed ? 'false' : 'true'}">${g.label}${collapsed && groupCount ? `<b class="nav-group-badge">${groupCount > 99 ? '99+' : groupCount}</b>` : ''}</div>`;
     items.forEach(n => {
@@ -627,9 +618,7 @@ function renderNav() {
   $$('.nav-sub', el).forEach(item => item.addEventListener('click', e => { e.stopPropagation(); goTo(item.dataset.tab, item.dataset.sub); closeSidebar(); }));
   $$('.nav-group-head', el).forEach(h => {
     const toggle = () => {
-      const id = h.dataset.group;
-      if (NAV_COLLAPSED.has(id)) NAV_COLLAPSED.delete(id); else NAV_COLLAPSED.add(id);
-      saveNavCollapsed();
+      NAV_OPEN = h.classList.contains('is-collapsed') ? h.dataset.group : null;
       renderNav();
     };
     h.addEventListener('click', toggle);
@@ -661,7 +650,7 @@ function goTo(tab, sub) {
   if (sub) navSubSet(tab, sub);
   // صفحه‌ی مقصد باید گروهش باز باشد
   const g = navGroupOf(tab);
-  if (g && NAV_COLLAPSED.delete(g)) saveNavCollapsed();
+  if (g) NAV_OPEN = g;
   renderNav();
   { const act = $('#nav-tunnel .nav-item.active'); const tail = act?.nextElementSibling?.classList.contains('nav-sublist') ? act.nextElementSibling : act; tail?.scrollIntoView({ block: 'nearest' }); }
   updatePageHeading();
@@ -7983,11 +7972,7 @@ function renderBroadcastBento() {
           const res = await apiMultipart('/broadcast', form);
           close();
           $('#bc-result', content()).innerHTML = `
-            <div class="bento-grid" style="grid-auto-rows:minmax(84px,auto)">
-              <div class="bw w-blue"><span class="bw-label">کل</span><span class="bw-value mono">${fmt(res.total)}</span></div>
-              <div class="bw w-green"><span class="bw-label">موفق</span><span class="bw-value mono">${fmt(res.success)}</span></div>
-              <div class="bw w-pink"><span class="bw-label">ناموفق</span><span class="bw-value mono">${fmt(res.failed)}</span></div>
-            </div>`;
+            <div class="card">📤 پیام برای <strong>${fmt(res.total)}</strong> کاربر در صف ارسال قرار گرفت. نتیجه‌ی موفق و ناموفق بعد از پایان در لاگ عملیات ادمین ثبت می‌شود.</div>`;
           ta.value = '';
           $('#bc-media-type', content()).value = '';
           $('#bc-file', content()).value = '';
@@ -8064,11 +8049,7 @@ async function renderBroadcast() {
           const res = await apiMultipart('/broadcast', form);
           close();
           $('#bc-result', content()).innerHTML = `
-            <div class="card" style="background:var(--panel-2)">
-              📢 ارسال تمام شد — کل: <strong>${res.total}</strong> ·
-              موفق: <strong style="color:var(--ok, #3ddc84)">${res.success}</strong> ·
-              ناموفق: <strong style="color:var(--danger, #ff6b52)">${res.failed}</strong>
-            </div>`;
+            <div class="card">📤 پیام برای <strong>${fmt(res.total)}</strong> کاربر در صف ارسال قرار گرفت. نتیجه‌ی موفق و ناموفق بعد از پایان در لاگ عملیات ادمین ثبت می‌شود.</div>`;
           ta.value = '';
           $('#bc-media-type', content()).value = '';
           $('#bc-file', content()).value = '';
@@ -8138,11 +8119,7 @@ function renderBroadcastBrutalist() {
           const res = await apiMultipart('/broadcast', form);
           close();
           $('#bc-result', content()).innerHTML = `
-            <div class="bru-grid-4" style="grid-template-columns:repeat(3,1fr)">
-              <div class="bru-block bru-white"><span class="bru-block-label">کل</span><span class="bru-block-val mono">${fmt(res.total)}</span></div>
-              <div class="bru-block bru-yellow"><span class="bru-block-label">موفق</span><span class="bru-block-val mono">${fmt(res.success)}</span></div>
-              <div class="bru-block bru-black"><span class="bru-block-label">ناموفق</span><span class="bru-block-val mono">${fmt(res.failed)}</span></div>
-            </div>`;
+            <div class="card">📤 پیام برای <strong>${fmt(res.total)}</strong> کاربر در صف ارسال قرار گرفت. نتیجه‌ی موفق و ناموفق بعد از پایان در لاگ عملیات ادمین ثبت می‌شود.</div>`;
           ta.value = '';
           $('#bc-media-type', content()).value = '';
           $('#bc-file', content()).value = '';
@@ -11376,6 +11353,7 @@ function openPanelEditModal(server) {
       ${PANEL_SUB_BASE_URL_TYPES.includes(server.panel_type) ? `
         <input class="input" id="pe-suburl" placeholder="لینک Subscription" value="${esc(server.xui_sub_base_url || '')}" style="direction:ltr;text-align:left">
       ` : ''}
+      ${server.panel_type === 'wui' ? `<label style="display:flex;gap:8px;align-items:center;font-size:13px"><input type="checkbox" id="pe-wui-zip" ${server.wui_send_zip ? 'checked' : ''}> 📦 ارسال فایل ZIP (خاموش = فایل‌ها استخراج و جدا ارسال می‌شوند)</label>` : ''}
       <button class="btn btn-primary" id="pe-save">ذخیره</button>
     </div>`, (body, close) => {
     $('#pe-save', body).addEventListener('click', async () => {
@@ -11387,6 +11365,8 @@ function openPanelEditModal(server) {
       if (suburlInp && suburlInp.value.trim()) payload.xui_sub_base_url = suburlInp.value.trim();
       try {
         await apiPut(`/panel-servers/${server.id}`, payload);
+        const zipBox = $('#pe-wui-zip', body);
+        if (zipBox) await apiPut(`/panel-servers/${server.id}/advanced`, { wui_send_zip: zipBox.checked });
         toast('پنل ویرایش شد.'); close(); renderPanels();
       } catch (e) { handleErr(e); }
     });
@@ -13425,7 +13405,8 @@ async function collectAndSaveSettings(root, btn) {
   }
 
   for (const it of items) {
-    if (it.key === 'dsub_custom_btn_url' && !validSubBtnUrl(it.value)) { toast('لینک دکمه دلخواه باید با https:// یا http:// یا tg:// شروع شود و فاصله نداشته باشد.'); return; }
+    if (it.key === 'dsub_buttons' && subButtonsError(it.value)) { toast(subButtonsError(it.value), true); return; }
+    if (it.key === 'dsub_custom_btn_url' && !validSubBtnUrl(it.value)) { toast('لینک دکمه دلخواه باید با https:// یا http:// یا tg:// یا karing:// شروع شود و فاصله نداشته باشد.'); return; }
     if (it.key === 'dsub_custom_btn_title' && it.value.trim().length > 40) { toast('عنوان دکمه دلخواه حداکثر ۴۰ نویسه باشد.'); return; }
     if (it.key === 'dsub_accent_color' || it.key === 'dsub_secondary_color') {
       const h = normalizeHex(it.value);
@@ -15383,8 +15364,8 @@ document.addEventListener('click', async e => {
 
 // تنظیمات کامل صفحه لینک ساب اختصاصی؛ تنها مرجع این تنظیمات (تب «شخصی‌سازی وب»).
 // فقط یک iframe پیش‌نمایش (#sub-page-preview-frame) در کل پنل وجود دارد.
-const validSubBtnUrl = (v) => { v = String(v || '').trim(); return !v || (v.length <= 500 && /^(https?|tg):\/\/\S+$/i.test(v)); };
-const SUB_PAGE_KEYS = ['dsub_accent_color', 'dsub_apps_hidden', 'dsub_apps_rec', 'dsub_base_url', 'dsub_brand', 'dsub_cache_ttl', 'dsub_card_style', 'dsub_custom_apps', 'dsub_custom_btn_title', 'dsub_custom_btn_url', 'dsub_custom_template', 'dsub_custom_template_enabled', 'dsub_density', 'dsub_enabled', 'dsub_expired_placeholder', 'dsub_expired_text', 'dsub_faq', 'dsub_footer_text', 'dsub_info_line', 'dsub_info_line_text', 'dsub_limited_text', 'dsub_log_enabled', 'dsub_logo_url', 'dsub_main_app_show', 'dsub_main_app_title', 'dsub_main_apps', 'dsub_notice', 'dsub_profile_title', 'dsub_secondary_color', 'dsub_show_apps', 'dsub_show_chart', 'dsub_show_configs', 'dsub_show_faq', 'dsub_show_qr', 'dsub_style', 'dsub_support_url', 'dsub_theme', 'dsub_update_interval', 'dsub_usage_sampling', 'dsub_web_page'];
+const validSubBtnUrl = (v) => { v = String(v || '').trim(); return !v || (v.length <= 500 && /^(https?|tg|karing):\/\/\S+$/i.test(v)); };
+const SUB_PAGE_KEYS = ['dsub_accent_color', 'dsub_apps_hidden', 'dsub_apps_rec', 'dsub_base_url', 'dsub_brand', 'dsub_buttons', 'dsub_cache_ttl', 'dsub_card_style', 'dsub_custom_apps', 'dsub_custom_btn_title', 'dsub_custom_btn_url', 'dsub_custom_template', 'dsub_custom_template_enabled', 'dsub_density', 'dsub_enabled', 'dsub_expired_placeholder', 'dsub_expired_text', 'dsub_faq', 'dsub_footer_text', 'dsub_info_line', 'dsub_info_line_text', 'dsub_limited_text', 'dsub_log_enabled', 'dsub_logo_url', 'dsub_main_app_show', 'dsub_main_app_title', 'dsub_main_apps', 'dsub_notice', 'dsub_profile_title', 'dsub_secondary_color', 'dsub_show_apps', 'dsub_show_chart', 'dsub_show_configs', 'dsub_show_faq', 'dsub_show_qr', 'dsub_style', 'dsub_support_url', 'dsub_theme', 'dsub_update_interval', 'dsub_usage_sampling', 'dsub_web_page'];
 // ---------------------------------------------------------------------------
 // مدیریت ساب مرکزی و ساب‌های اختصاصی (هر ساب: دامنه + SSL + پنل‌ها + شخصی‌سازی مستقل)
 // ---------------------------------------------------------------------------
@@ -15545,6 +15526,7 @@ async function bindDsubProfiles(root) {
           own.delete(key); reset.add(key); paint(key);
           el.dispatchEvent(new Event('input', { bubbles: true }));
           el.dispatchEvent(new Event('change', { bubbles: true }));
+          if (key === 'dsub_buttons') ['dsub_custom_btn_title', 'dsub_custom_btn_url'].forEach(k => badges[k]?.btn.click());
         };
         paint(key);
       });
@@ -15563,7 +15545,8 @@ async function bindDsubProfiles(root) {
           if (key in synced && readVal(el) === synced[key]) return;
           if (own.has(key) && !reset.has(key)) values[key] = readVal(el);
         });
-        if ('dsub_custom_btn_url' in values && !validSubBtnUrl(values.dsub_custom_btn_url)) { toast('لینک دکمه باید با https:// یا http:// یا tg:// شروع شود و فاصله نداشته باشد.', true); return; }
+        if ('dsub_buttons' in values && subButtonsError(values.dsub_buttons)) { toast(subButtonsError(values.dsub_buttons), true); return; }
+        if ('dsub_custom_btn_url' in values && !validSubBtnUrl(values.dsub_custom_btn_url)) { toast('لینک دکمه باید با https:// یا http:// یا tg:// یا karing:// شروع شود و فاصله نداشته باشد.', true); return; }
         if ('dsub_custom_btn_title' in values && values.dsub_custom_btn_title.trim().length > 40) { toast('عنوان دکمه حداکثر ۴۰ نویسه باشد.', true); return; }
         for (const k of ['dsub_accent_color', 'dsub_secondary_color']) { if (k in values) { const h = normalizeHex(values[k]); if (!h) { toast('رنگ نامعتبر است؛ مثل #6366F1 بنویس.', true); return; } values[k] = h; } }
         const saveBtn = $('#dsp-set-save', body);
@@ -15600,6 +15583,8 @@ async function bindDsubProfiles(root) {
             else el.value = value;
             initial[key] = readVal(el);
           });
+          const sbStore = $('textarea[data-key="dsub_buttons"]', body);
+          if (sbStore) sbStore.dispatchEvent(new Event('input', { bubbles: true }));
           Object.keys(badges).forEach(paint);
           toast('تنظیمات این ساب با موفقیت ذخیره و تأیید شد.');
           const fr = $('#sub-page-preview-frame', body);
@@ -15737,9 +15722,16 @@ function subPageSettingsHtml(s, opts = {}) {
     <div class="card" style="margin-bottom:16px"><div class="card-head"><h3>🏷️ برندینگ و اطلاعات</h3></div><div class="form-grid">
       ${field('dsub_brand','نام برند صفحه')}${field('dsub_logo_url','آدرس لوگو (HTTPS)')}
       ${area('dsub_notice','اعلان بالای صفحه')}${field('dsub_support_url','لینک پشتیبانی')}
-      ${field('dsub_custom_btn_title','عنوان دکمه دلخواه (خالی = بدون دکمه)')}${field('dsub_custom_btn_url','لینک دکمه دلخواه (https:// یا tg://)')}
-      ${field('dsub_footer_text','متن پایین صفحه')}
+            ${field('dsub_footer_text','متن پایین صفحه')}
     </div></div>
+    <div class="card" style="margin-bottom:16px"><div class="card-head"><h3>🔘 دکمه‌های صفحه</h3></div>
+      <p class="card-sub">به همین ترتیب در صفحه‌ی ساب نمایش داده می‌شوند (حداکثر ${SUB_BTNS_MAX}). لینک: https:// ، tg:// یا karing://</p>
+      <div data-sub-buttons>
+        <div data-sb-list></div>
+        <button type="button" class="btn btn-ghost btn-sm" data-sb-add>➕ افزودن دکمه</button>
+        ${['dsub_buttons','dsub_custom_btn_title','dsub_custom_btn_url'].map(k => `<div class="field" hidden><textarea data-key="${k}" data-type="textarea">${esc(val(k))}</textarea></div>`).join('')}
+      </div>
+    </div>
     <div class="card" style="margin-bottom:16px"><div class="card-head"><h3>🧩 بخش‌های قابل نمایش</h3></div><div class="form-grid">
       ${toggle('dsub_show_configs','نمایش کانفیگ‌ها')}${toggle('dsub_show_chart','نمایش نمودار مصرف')}
       ${toggle('dsub_show_qr','نمایش QR')}${toggle('dsub_show_apps','نمایش برنامه‌ها')}
@@ -15906,7 +15898,75 @@ function bindSubPageColorPickers(root) {
   }));
 }
 
+const SUB_BTNS_MAX = 10;
+
+function subButtonsFrom(raw, title, url) {
+  let list = [];
+  try { const parsed = JSON.parse(raw || '[]'); if (Array.isArray(parsed)) list = parsed; } catch (e) {}
+  const single = String(title || '').trim() && String(url || '').trim() ? [{ t: title, u: url }] : [];
+  return single.concat(list.filter(b => b && typeof b === 'object'));
+}
+
+function bindSubButtonEditors(root) {
+  $$('[data-sub-buttons]', root).forEach(box => {
+    const store = k => $(`textarea[data-key="${k}"]`, box);
+    const main = store('dsub_buttons'), oneT = store('dsub_custom_btn_title'), oneU = store('dsub_custom_btn_url');
+    const listEl = $('[data-sb-list]', box);
+    let list = [], writing = false;
+    const fire = el => { el.dispatchEvent(new Event('input', { bubbles: true })); el.dispatchEvent(new Event('change', { bubbles: true })); };
+    const write = () => {
+      const filled = list.filter(b => String(b.t || '').trim() || String(b.u || '').trim());
+      writing = true;
+      main.value = filled.length ? JSON.stringify(filled.map(b => ({ t: String(b.t || '').trim(), u: String(b.u || '').trim() }))) : '';
+      oneT.value = ''; oneU.value = '';
+      [main, oneT, oneU].forEach(fire);
+      writing = false;
+    };
+    const render = () => {
+      listEl.innerHTML = list.map((b, i) => `
+        <div data-sb-row="${i}" style="display:grid;gap:6px;border:1px solid var(--border);border-radius:12px;padding:10px;margin-bottom:8px">
+          <input class="input" data-sb="t" maxlength="40" placeholder="عنوان دکمه" value="${esc(b.t || '')}">
+          <input class="input" data-sb="u" dir="ltr" maxlength="500" placeholder="https://..." value="${esc(b.u || '')}">
+          <div style="display:flex;gap:6px">
+            <button type="button" class="btn btn-ghost btn-sm" data-sb-act="up" ${i === 0 ? 'disabled' : ''}>▲</button>
+            <button type="button" class="btn btn-ghost btn-sm" data-sb-act="down" ${i === list.length - 1 ? 'disabled' : ''}>▼</button>
+            <button type="button" class="btn btn-danger btn-sm" data-sb-act="del">🗑 حذف</button>
+          </div>
+        </div>`).join('') || '<div class="card-sub">دکمه‌ای اضافه نشده است.</div>';
+      $$('[data-sb-row]', listEl).forEach(row => {
+        const i = Number(row.dataset.sbRow);
+        $$('[data-sb]', row).forEach(inp => inp.addEventListener('input', () => { list[i][inp.dataset.sb] = inp.value; write(); }));
+        $$('[data-sb-act]', row).forEach(btn => btn.addEventListener('click', () => {
+          const act = btn.dataset.sbAct;
+          if (act === 'del') list.splice(i, 1);
+          else { const to = act === 'up' ? i - 1 : i + 1; [list[i], list[to]] = [list[to], list[i]]; }
+          render(); write();
+        }));
+      });
+    };
+    const load = () => { list = subButtonsFrom(main.value, oneT.value, oneU.value); render(); };
+    [main, oneT, oneU].forEach(el => el.addEventListener('input', () => { if (!writing) load(); }));
+    $('[data-sb-add]', box).addEventListener('click', () => {
+      if (list.length >= SUB_BTNS_MAX) return toast(`حداکثر ${SUB_BTNS_MAX} دکمه.`, true);
+      list.push({ t: '', u: '' });
+      render();
+    });
+    load();
+  });
+}
+
+function subButtonsError(raw) {
+  let list = [];
+  try { list = JSON.parse(raw || '[]'); } catch (e) { return 'فهرست دکمه‌ها نامعتبر است.'; }
+  for (const b of list) {
+    if (!b.t || !b.u) return 'هر دکمه باید هم عنوان و هم لینک داشته باشد.';
+    if (!validSubBtnUrl(b.u)) return 'لینک دکمه باید با https:// یا http:// یا tg:// یا karing:// شروع شود و فاصله نداشته باشد.';
+  }
+  return '';
+}
+
 function bindSubscriptionLivePreview(root) {
+  bindSubButtonEditors(root);
   bindSubMainAppEditors(root);
   bindSubSamples(root);
   bindDsubProfiles(root);
@@ -15924,7 +15984,7 @@ function bindSubscriptionLivePreview(root) {
     brand: get('dsub_brand') || get('store_name') || 'ShopVPN',
     logo: get('dsub_logo_url') || '',
     notice: get('dsub_notice'),
-    btn: { t: get('dsub_custom_btn_title').trim(), u: get('dsub_custom_btn_url').trim() },
+    btns: subButtonsFrom(get('dsub_buttons'), get('dsub_custom_btn_title'), get('dsub_custom_btn_url')),
     support: get('dsub_support_url') || '',
     footer: get('dsub_footer_text'),
     theme: get('dsub_theme') || 'auto', style: get('dsub_style') || 'minimal', accent: get('dsub_accent_color') || '#6366F1', secondary: get('dsub_secondary_color') || '#06B6D4', cardStyle: get('dsub_card_style') || 'rounded', density: get('dsub_density') || 'comfortable',

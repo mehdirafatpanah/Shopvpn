@@ -79,7 +79,7 @@ SETTINGS_FORM_SECTIONS = [
                     {"key": "dsub_notice", "label": "اعلان بالای صفحه", "type": "textarea"},
                     {"key": "dsub_support_url", "label": "لینک پشتیبانی صفحه ساب", "type": "text"},
                     {"key": "dsub_custom_btn_title", "label": "عنوان دکمه دلخواه صفحه ساب (خالی = بدون دکمه)", "type": "text"},
-                    {"key": "dsub_custom_btn_url", "label": "لینک دکمه دلخواه صفحه ساب (https:// یا tg://)", "type": "text"},
+                    {"key": "dsub_custom_btn_url", "label": "لینک دکمه دلخواه صفحه ساب (https:// یا tg:// یا karing://)", "type": "text"},
                     {"key": "dsub_footer_text", "label": "متن پایین صفحه", "type": "text"},
                     {"key": "dsub_theme", "label": "تم صفحه ساب", "type": "select", "options": [["auto", "خودکار"], ["light", "روشن"], ["dark", "تیره"]]},
                     {"key": "dsub_show_configs", "label": "نمایش کانفیگ‌ها", "type": "bool"},
