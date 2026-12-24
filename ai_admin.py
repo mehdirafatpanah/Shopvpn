@@ -416,7 +416,7 @@ def _tool_list_users(db, args):
 
 def _tool_get_pending_work(db, args):
     return {
-        "pending_orders": len(db.get_pending_orders()),
+        "pending_orders": db.count_orders_awaiting_review(),
         "pending_topups": len(db.get_pending_topups()),
         "open_tickets": len(db.get_all_tickets("open")) + len(db.get_all_tickets("answered")),
     }
@@ -424,7 +424,7 @@ def _tool_get_pending_work(db, args):
 
 def _tool_list_pending_items(db, args):
     kind = "topups" if args.get("kind") == "topups" else "orders"
-    rows = list(db.get_pending_topups() if kind == "topups" else db.get_pending_orders())
+    rows = list(db.get_pending_topups() if kind == "topups" else db.get_orders_awaiting_review())
     rows.sort(key=lambda r: r["created_at"] or "")
     brief = _topup_brief if kind == "topups" else _order_brief
     return {"kind": kind, "total": len(rows), "items": [brief(db, r) for r in rows[:_limit(args, 10, 30)]]}

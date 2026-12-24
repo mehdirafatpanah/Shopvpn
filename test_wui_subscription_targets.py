@@ -70,6 +70,8 @@ class WUISubscriptionTargetTests(unittest.IsolatedAsyncioTestCase):
                 if method == "PATCH":
                     self.actual_ids = list(kwargs["json"]["interfaceIds"])
                     return {"id": 42}
+                if path == "clients/42/subscription/users":
+                    return {"users": [{"user": 1, "device": "phone", "link": "/sub/user-one"}]}
                 return {}
 
             async def _full(self, session, client_id):
@@ -99,6 +101,7 @@ class WUISubscriptionTargetTests(unittest.IsolatedAsyncioTestCase):
         cc = cc or {"id": 55, "username": "u55"}
         with patch.object(sub_server, "_wui_server", new=AsyncMock(return_value={"id": 5, "panel_type": "wui"})), \
              patch.object(sub_server.panel_resync, "_effective_server", side_effect=lambda s, c: s), \
+             patch.object(sub_server.panel_resync, "_snapshot_ok", return_value=True), \
              patch.object(sub_server, "get_provider", return_value=provider):
             return await sub_server._wui_bundle(cc, ttl=0)
 
@@ -152,3 +155,67 @@ class WUISubscriptionTargetTests(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class WUIMultiUserSubscriptionTests(unittest.IsolatedAsyncioTestCase):
+    async def test_create_user_fetches_and_returns_one_subscription_per_user(self):
+        class FakeWUI(WUIProvider):
+            def __init__(self):
+                super().__init__({
+                    "api_url": "https://wui.invalid", "api_password": "token",
+                    "group_ids": "[22]", "start_on_first_use": 0,
+                })
+                self.calls = []
+
+            @asynccontextmanager
+            async def _session(self):
+                yield object()
+
+            async def _lookup(self, session, username):
+                return None
+
+            async def _api(self, session, method, path, action, **kwargs):
+                self.calls.append((method, path))
+                if method == "POST":
+                    return {"id": 42}
+                if path == "clients/42/subscription/users":
+                    return {"users": [
+                        {"user": 2, "device": "phone-2", "link": "/sub/user-two"},
+                        {"user": 1, "device": "phone-1", "link": "https://wui.invalid/sub/user-one"},
+                    ]}
+                return {}
+
+            async def _full(self, session, client_id):
+                return {"id": client_id, "accounts": [{"interfaceId": 22}]}
+
+            async def _link(self, session, client_id):
+                return "https://wui.invalid/sub/owner"
+
+        provider = FakeWUI()
+        result = await provider.create_user("multi-user", 10, 30, user_limit=2)
+        self.assertEqual(result.subscription_url, "https://wui.invalid/sub/owner")
+        self.assertEqual(
+            result.raw["user_subscriptions"],
+            [
+                {"user": 1, "device": "phone-1", "subscription_url": "https://wui.invalid/sub/user-one"},
+                {"user": 2, "device": "phone-2", "subscription_url": "https://wui.invalid/sub/user-two"},
+            ],
+        )
+        self.assertIn(("GET", "clients/42/subscription/users"), provider.calls)
+
+    async def test_user_link_count_comes_from_wui_not_device_limit(self):
+        class FakeWUI(WUIProvider):
+            def __init__(self):
+                super().__init__({"api_url": "https://wui.invalid", "api_password": "token", "group_ids": "[22]"})
+            @asynccontextmanager
+            async def _session(self):
+                yield object()
+            async def _lookup(self, session, username): return None
+            async def _api(self, session, method, path, action, **kwargs):
+                if method == "POST": return {"id": 42}
+                if path == "clients/42/subscription/users": return {"users": [{"user": 1, "link": "/sub/one"}]}
+                return {}
+            async def _full(self, session, client_id):
+                return {"id": client_id, "accounts": [{"interfaceId": 22}]}
+            async def _link(self, session, client_id): return "https://wui.invalid/sub/owner"
+        result = await FakeWUI().create_user("multi-user", 10, 30, user_limit=2)
+        self.assertEqual(len(result.raw["user_subscriptions"]), 1)

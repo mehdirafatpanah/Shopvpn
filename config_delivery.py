@@ -41,7 +41,7 @@ from aiogram.types import BufferedInputFile, CopyTextButton, InlineKeyboardButto
 
 import config
 from jalali import to_jalali_str
-from sub_info import fetch_individual_links, fetch_sub_info, _CONFIG_SCHEMES
+from sub_info import fetch_individual_links, fetch_sub_info, _CONFIG_SCHEMES, panel_sub_info
 from notification_i18n import localized, user_language
 
 # -----------------------------------------------------------------------
@@ -597,6 +597,10 @@ def build_delivery_message(svc: dict, idx: int, total: int, sub_link_on: bool,
         ("🔋", "حجم سرویس", L(svc["volume"]) if svc.get("volume") else None),
         ("⏰", "مدت سرویس", L(svc["duration"]) if svc.get("duration") else None),
     ]
+    if svc.get("show_used"):
+        rows.append(("📉", "حجم مصرف‌شده", _format_used(svc.get("used_bytes")) if svc.get("used_bytes") else "0"))
+        if svc.get("expire_ts"):
+            rows.append(("📅", "تاریخ انقضا", to_jalali_str(datetime.fromtimestamp(int(svc["expire_ts"])))))
     info_lines = [f"{emoji} {L(label)}: {_h(value)}" for emoji, label, value in rows if value]
     info_block = f"<blockquote><b>{L('اطلاعات سرویس')}</b>\n" + "\n".join(info_lines) + "</blockquote>"
 
@@ -647,6 +651,13 @@ async def prepare_delivery(link: str, product_name: str, idx: int, total: int,
     else:
         L = lambda t: t
     svc = await collect_service_info(link, product_name)
+    if db is not None and svc["is_sub"]:
+        info = await panel_sub_info(db, link)
+        if info:
+            total_bytes, used_bytes = int(info.get("total") or 0), int(info.get("upload") or 0) + int(info.get("download") or 0)
+            svc.update({"volume": _format_volume(total_bytes), "duration": _format_duration(info.get("expire")),
+                        "total_bytes": total_bytes, "used_bytes": used_bytes, "expire_ts": info.get("expire"),
+                        "show_used": True})
     alternates = []
     if db is not None and svc["is_sub"]:
         # ساب اختصاصی: به‌جای آدرس پنل، لینک روی دامنه‌ی خودِ فروشگاه نمایش داده می‌شود
@@ -1041,6 +1052,9 @@ async def deliver_config_to_user(
 
     if db is not None and not is_test:
         await notify_delivered_subscription(bot.token, db, user_tg_id, product_name, links, final_price, order_id)
+
+    for owner_link in await asyncio.to_thread(delivery_extras.owner_links_for_files, db, order_id, links):
+        await _send_vpn_files(bot, user_tg_id, owner_link, db)
 
     if final_price is not None:
         await bot.send_message(user_tg_id, localized(build_summary_text(final_price, total), db, user_tg_id))

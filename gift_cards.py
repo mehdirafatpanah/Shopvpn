@@ -244,10 +244,11 @@ async def expiry_loop(db, bot, interval: int = 600):
             for card in released:
                 what = f"{money(card['amount'])} تومان" if card["kind"] == "wallet" else "کانفیگ"
                 try:
-                    await bot.send_message(
+                    import bulk_sender
+                    await bulk_sender.deliver(bot, lambda: bot.send_message(
                         card["sender_id"],
                         f"⌛️ کارت هدیه‌ی شما (به مقصد «{card['recipient_name'] or '-'}») منقضی شد و {what} به شما برگشت.",
-                    )
+                    ))
                 except Exception:
                     _log.info("expiry notice to %s failed", card["sender_id"])
         except Exception:

@@ -14,7 +14,7 @@ class _Db(OrdersMixin):
             "percent INTEGER, fixed_amount INTEGER, max_discount_amount INTEGER, max_uses INTEGER DEFAULT 0, "
             "used_count INTEGER DEFAULT 0, is_active INTEGER DEFAULT 1, product_ids TEXT, expires_at TEXT, "
             "source TEXT, min_purchase INTEGER, max_purchase INTEGER, product_id INTEGER, category_id INTEGER, "
-            "per_user_limit INTEGER, first_purchase_only INTEGER DEFAULT 0, audience TEXT DEFAULT 'all')")
+            "per_user_limit INTEGER, first_purchase_only INTEGER DEFAULT 0, audience TEXT DEFAULT 'all', auto_disabled INTEGER DEFAULT 0)")
 
     @contextmanager
     def _get_conn(self):

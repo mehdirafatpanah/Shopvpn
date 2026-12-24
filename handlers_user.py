@@ -85,7 +85,7 @@ import tutorial_hub
 from panel_providers import get_provider, PanelError, PanelUsernameTakenError
 import leak_index
 from reseller_auto_provision import provision_auto_config, provision_test_config, provision_reseller_fixed_product, is_volume_credit_bot, ProvisionError
-from direct_panel_provision import provision_direct, planned_usernames, ProvisionError as DirectProvisionError
+from direct_panel_provision import delivery_links, provision_direct, planned_usernames, ProvisionError as DirectProvisionError
 from test_config_provision import provision_test_plan, format_plan_amount, ProvisionError as TestPlanProvisionError
 from notification_i18n import send_telegram
 from i18n import get_language, set_language, reset_language, language_label, normalize_language, is_language_enabled, tr, language_scope
@@ -1582,7 +1582,7 @@ def create_user_router(db, is_main_bot: bool = True, bot_manager=None) -> Router
                     pass
                 return
             try:
-                links_text = "\n".join(f"🔗 {r['subscription_url']}" for r in prov_results)
+                links_text = "\n".join(f"🔗 {link}" for link in delivery_links(prov_results))
                 await bot.send_message(
                     referrer_id,
                     db.get_text(
@@ -2607,7 +2607,7 @@ def create_user_router(db, is_main_bot: bool = True, bot_manager=None) -> Router
                 await call.answer()
                 return
             (await asyncio.to_thread(db.approve_order_auto, order_id))
-            links = [r["subscription_url"] for r in prov_results]
+            links = delivery_links(prov_results)
         else:
             results = (await asyncio.to_thread(db.take_unused_configs, product_id, call.from_user.id, quantity))
             if not results:
@@ -3630,7 +3630,9 @@ def create_user_router(db, is_main_bot: bool = True, bot_manager=None) -> Router
             if not db.panel_has_capacity(server_row["id"], 1):
                 raise RuntimeError("ظرفیت پنل در همین لحظه تکمیل شد.")
             provider = get_provider(server_row)
-            result = await provider.create_user(username, volume_gb, duration_days)
+            from reseller_auto_provision import reseller_volume_charge
+            with reseller_volume_charge(db, volume_gb, f"کانفیگ شخصی «{username}»"):
+                result = await provider.create_user(username, volume_gb, duration_days)
         except PanelUsernameTakenError:
             (await asyncio.to_thread(db.reject_order, order_id))
             await message.answer(db.get_text('handlers_user.auto_2bb7a76d', '❌ این نام کاربری تکراری است، یک نام دیگر انتخاب کنید.\nمبلغ به کیف پول بازگردانده شد.'))
@@ -7532,20 +7534,19 @@ def create_user_router(db, is_main_bot: bool = True, bot_manager=None) -> Router
         markup = kb.referral_share_kb(link)
         if full_access_bot and season_logic.enabled(db):
             markup.inline_keyboard.append([InlineKeyboardButton(text=tr("🏆 فصل رقابتی"), callback_data="season_view")])
-        # اگر ادمین تصویر پیام دعوت تعیین کرده باشد: تصویر + لینک رفرال همین کاربر در یک پیام (قابل‌فوروارد)
+        # با تصویر دعوت: تصویر، اطلاعات، لینک و دکمه‌ی اشتراک‌گذاری همگی در یک پیام
+        text = "\n".join(lines)
         try:
             import referral_image
             if referral_image.has_image():
                 await message.answer_photo(
                     BufferedInputFile(await asyncio.to_thread(referral_image.read_image), filename="invite.jpg"),
-                    caption=referral_image.build_caption(link),
+                    caption=referral_image.fit_caption(lines, link), reply_markup=markup,
                 )
+                return
         except Exception:
             logger.warning("ارسال تصویر پیام دعوت رفرال ناموفق بود.", exc_info=True)
-        await message.answer(
-            "\n".join(lines),
-            reply_markup=markup,
-        )
+        await message.answer(text, reply_markup=markup)
 
     # -----------------------------------------------------------------------
     # لینک نمایندگی - «لینک اختصاصی داخل بات اصلی» (بند ۳.۱ اسپک)
@@ -9876,10 +9877,20 @@ def create_user_router(db, is_main_bot: bool = True, bot_manager=None) -> Router
             logging.getLogger("handlers_user").exception(
                 "خطای غیرمنتظره در دستیار هوشمند برای کاربر %s.", user.id
             )
-            await report_router.notify(bot, db, "ai", report_router.format_event(
+            ai_event = report_router.format_event(
                 "خطای غیرمنتظره در دستیار هوشمند", [
                     ("کاربر", report_router.user_link(user.id, user.first_name or "", user.username or "")),
-                ], icon="🤖", note="گفتگو به پشتیبانی انسانی ارجاع داده شد؛ لاگ سرور را بررسی کنید."))
+                ], icon="🤖", note="گفتگو به پشتیبانی انسانی ارجاع داده شد؛ لاگ سرور را بررسی کنید.")
+
+            async def _ai_event_to_admins():
+                for admin_id in await asyncio.to_thread(db.list_admins):
+                    try:
+                        await bot.send_message(admin_id, ai_event)
+                    except Exception:
+                        logging.getLogger("handlers_user").warning("ارسال گزارش AI به ادمین %s ناموفق بود.", admin_id)
+                return True
+
+            await report_router.ai_report(bot, db, "ai", ai_event, _ai_event_to_admins)
             result = {
                 "reply": "یه مشکلی پیش اومد؛ پیامت رو برای پشتیبانی انسانی می‌فرستم.",
                 "escalate": True,
@@ -10050,7 +10061,7 @@ def create_user_router(db, is_main_bot: bool = True, bot_manager=None) -> Router
                     await message.answer(tr(f"⛔️ {e}\nمبلغ کسرشده از کیف پول شما به‌طور کامل بازگردانده شد."))
                     return
                 await asyncio.to_thread(db.approve_order_auto, order_id)
-                links = [r["subscription_url"] for r in prov_results]
+                links = delivery_links(prov_results)
             else:
                 results = await asyncio.to_thread(db.take_unused_configs, product_id, user_id, quantity)
                 if not results:

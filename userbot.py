@@ -24,6 +24,8 @@ from datetime import datetime, timedelta, timezone
 
 import tenant_ctx
 
+import report_router
+
 logger = logging.getLogger(__name__)
 
 SESSION_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "userbot_session.json")
@@ -719,21 +721,24 @@ async def run(db, bot_token: str):
         return False
 
     async def _notify_admins(text: str, markup=None):
-        targets = []
-        me_id = ctx.get("me_id")
-        if me_id:
-            targets.append(me_id)
-        try:
-            targets.extend(a for a in await asyncio.to_thread(db.list_admins) if a not in targets)
-        except Exception:
-            logger.warning("userbot: list_admins failed", exc_info=True)
-        for target in targets:
+        async def _private():
+            targets = []
+            me_id = ctx.get("me_id")
+            if me_id:
+                targets.append(me_id)
             try:
-                await bot.send_message(target, _clip(text), reply_markup=markup)
-                return True
+                targets.extend(a for a in await asyncio.to_thread(db.list_admins) if a not in targets)
             except Exception:
-                logger.warning("userbot: notify %s failed", target, exc_info=True)
-        return False
+                logger.warning("userbot: list_admins failed", exc_info=True)
+            for target in targets:
+                try:
+                    await bot.send_message(target, _clip(text), reply_markup=markup)
+                    return True
+                except Exception:
+                    logger.warning("userbot: notify %s failed", target, exc_info=True)
+            return False
+
+        return await report_router.ai_report(bot, db, "business_ai", _clip(text), _private, markup)
 
     async def _handoff(chat_id: int, sender, history, user_text: str, reply_text: str):
         await asyncio.to_thread(

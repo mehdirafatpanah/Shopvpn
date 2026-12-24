@@ -124,6 +124,7 @@ async def _provision(db, user_id: int, option_id: int = 0) -> dict:
         "title": option.get("title") or product["name"],
         "username": first.get("username") or "",
         "subscription_url": first["subscription_url"],
+        "links": direct_panel_provision.delivery_links(items),
         "volume_gb": first.get("volume_gb"),
         "duration_days": first.get("duration_days"),
     }
@@ -132,7 +133,7 @@ async def _provision(db, user_id: int, option_id: int = 0) -> dict:
 async def _deliver(bot, db, user_id: int, result: dict) -> bool:
     try:
         await deliver_config_to_user(
-            bot, user_id, result["name"], result["subscription_url"], db=db,
+            bot, user_id, result["name"], result.get("links") or result["subscription_url"], db=db,
             header_text="🎁 هدیه‌ی عضویت شما",
         )
         return True

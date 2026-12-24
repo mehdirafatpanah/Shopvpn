@@ -53,3 +53,21 @@ def read_image() -> bytes:
 def build_caption(link: str) -> str:
     """کپشن قابل‌فوروارد: متن دعوت + لینک رفرال همان کاربر."""
     return f"{tr(DEFAULT_CAPTION)}\n{link}"
+
+
+CAPTION_LIMIT = 1024
+
+
+def fit_caption(lines: list, link: str) -> str:
+    """همه‌ی اطلاعات رفرال در سقف کپشن تلگرام؛ در متن بلند، توضیح پاداش‌ها از آخر کم می‌شود."""
+    def size(text):
+        return len(text.encode("utf-16-le")) // 2
+
+    parts = list(lines)
+    start = next((i + 2 for i, line in enumerate(parts) if link in line), 0)
+    while size("\n".join(parts)) > CAPTION_LIMIT - 100:
+        rewards = [i for i in range(start, len(parts) - 3) if parts[i]]
+        if not rewards:
+            return build_caption(link)
+        del parts[rewards[-1]]
+    return "\n".join(parts)

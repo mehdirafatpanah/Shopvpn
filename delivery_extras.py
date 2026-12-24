@@ -12,8 +12,11 @@
 هیچ‌کدام از توابع این ماژول استثنا بالا نمی‌دهند: تحویل اصلی سفارش نباید به‌خاطر این افزونه‌ها خراب شود.
 """
 import asyncio
+import io
 import logging
 import re
+import zipfile
+import zlib
 
 import dedicated_sub
 
@@ -117,6 +120,50 @@ def _safe_filename(name: str, fallback: str) -> str:
     return name[:80]
 
 
+def rebuild_zip(raw: bytes) -> bytes:
+    """زیپ پنل را به یک زیپ استاندارد (نام ASCII و یکتا) بازسازی می‌کند؛ b"" یعنی خواندنی نبود."""
+    out, seen, total = io.BytesIO(), set(), 0
+    try:
+        with zipfile.ZipFile(io.BytesIO(raw)) as src, zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as dst:
+            for info in src.infolist():
+                if info.is_dir():
+                    continue
+                total += info.file_size
+                if total > MAX_ZIP_BYTES * 4:
+                    return b""
+                base = _safe_filename(info.filename.replace("\\", "/").rsplit("/", 1)[-1], "config")
+                stem, dot, ext = base.rpartition(".")
+                name, n = base, 1
+                while name.lower() in seen:
+                    n += 1
+                    name = f"{stem}-{n}.{ext}" if dot else f"{base}-{n}"
+                seen.add(name.lower())
+                dst.writestr(name, src.read(info))
+    except (zipfile.BadZipFile, RuntimeError, NotImplementedError, OSError, EOFError, ValueError, zlib.error):
+        return b""
+    return out.getvalue() if seen else b""
+
+
+def owner_links_for_files(db, order_id, links) -> list:
+    """لینک اصلی سرویس‌های W-UI که با لینک‌های جدا تحویل شده‌اند، تا فایل‌هایشان جا نماند."""
+    if db is None or not order_id:
+        return []
+    try:
+        delivered = {dedicated_sub.upstream_for_link(db, link) for link in links}
+        with db._get_conn() as conn:
+            rows = conn.execute(
+                "SELECT cc.subscription_url FROM custom_configs cc "
+                "JOIN panel_servers ps ON ps.id=cc.panel_server_id "
+                "WHERE cc.order_id=? AND LOWER(ps.panel_type)='wui' ORDER BY cc.id",
+                (int(order_id),),
+            ).fetchall()
+        return [r["subscription_url"] for r in rows
+                if r["subscription_url"] and r["subscription_url"] not in delivered]
+    except Exception:
+        logger.debug("پیدا کردن لینک اصلی برای فایل‌ها ناموفق بود.", exc_info=True)
+        return []
+
+
 async def collect_vpn_files(db, link: str) -> list:
     """فایل‌های WireGuard/OpenVPN سرویسی که این لینک اشتراک به آن تعلق دارد.
     خروجی: [{"filename", "content" (bytes), "label"}]؛ در هر خطا لیست خالی یا ناقص (هرگز استثنا)."""
@@ -155,6 +202,10 @@ async def collect_vpn_files(db, link: str) -> list:
                 out.append({"filename": _safe_filename(item.get("filename"), "doctor-dns.conf"),
                             "content": str(item.get("profile") or "").encode("utf-8"),
                             "label": item.get("remark") or "WireGuard"})
+            for item in bundle.get("ovpn") or []:
+                out.append({"filename": _safe_filename(item.get("filename"), "doctor-dns.ovpn"),
+                            "content": str(item.get("profile") or "").encode("utf-8"),
+                            "label": item.get("remark") or "OpenVPN"})
         if server and server_type == "wui":
             import panel_resync
             from panel_providers import get_provider
@@ -162,13 +213,22 @@ async def collect_vpn_files(db, link: str) -> list:
             server = panel_resync._effective_server(server, cc)
             await panel_resync.heal_config(db, cc)
             provider = get_provider(server)
+            zip_data = b""
             if wui_send_zip(server):
                 # ادمین «ارسال فایل ZIP» را برای این پنل روشن کرده: همان زیپ پنل، بدون بازکردن
                 raw_zip = await provider.get_config_zip(cc["username"])
                 if raw_zip and len(raw_zip) <= MAX_ZIP_BYTES:
-                    out.append({"filename": _safe_filename(f"{cc['username']}-configs.zip", "configs.zip"),
-                                "content": raw_zip, "label": "📦 ZIP کانفیگ‌ها (WireGuard / OpenVPN)", "is_zip": True})
+                    zip_data = rebuild_zip(raw_zip)
+                    if zip_data:
+                        out.append({"filename": _safe_filename(f"{cc['username']}-configs.zip", "configs.zip"),
+                                    "content": zip_data, "label": "📦 ZIP کانفیگ‌ها (WireGuard / OpenVPN)", "is_zip": True})
+                    else:
+                        logger.warning("زیپ W-UI خواندنی نبود؛ فایل‌ها جدا ارسال می‌شوند.")
+                else:
+                    raw_zip = b""
             else:
+                raw_zip = b""
+            if not wui_send_zip(server) or (raw_zip and not zip_data):
                 files = await provider.get_config_files(cc["username"])
                 for f in files:
                     label = _WUI_FILE_KINDS.get(f.get("kind"))

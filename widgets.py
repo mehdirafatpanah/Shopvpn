@@ -187,7 +187,7 @@ def features_state(db) -> list:
 
 
 def queue_payload(db) -> dict:
-    rows = [o for o in db.get_pending_orders() if not o["lootbox_type_id"]]
+    rows = [o for o in db.get_orders_awaiting_review() if not o["lootbox_type_id"]]
     topups = db.get_pending_topups()
     out = []
 

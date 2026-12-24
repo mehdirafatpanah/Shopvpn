@@ -186,7 +186,8 @@ async def award_pending(db, bot):
         badge = BADGES.get(rank, _ELITE_BADGE)
         lines.append(f"{badge[1]} نشان «{badge[2]}» به پروفایلت اضافه شد.")
         try:
-            await bot.send_message(result["user_id"], "\n".join(lines))
+            import bulk_sender
+            await bulk_sender.deliver(bot, lambda: bot.send_message(result["user_id"], "\n".join(lines)))
         except Exception:
             _log.info("season prize notice to %s failed", result["user_id"])
 

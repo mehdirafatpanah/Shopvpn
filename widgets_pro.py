@@ -96,7 +96,7 @@ def pulse_payload(db, back: int = 0) -> dict:
         tickets = int(db.count_open_tickets() or 0)
     except Exception:
         tickets = 0
-    pending = _count(db, "get_pending_orders") + _count(db, "get_pending_topups")
+    pending = _count(db, "get_orders_awaiting_review") + _count(db, "get_pending_topups")
     return {
         "b": back, "r": revenue, "p": prev_revenue, "o": orders, "u": int(users or 0),
         "h": [v // 1000 for v in hours], "q": pending, "t": tickets, "d": down,
@@ -104,7 +104,7 @@ def pulse_payload(db, back: int = 0) -> dict:
 
 
 def alerts_payload(db) -> dict:
-    orders = len([o for o in (db.get_pending_orders() or []) if not o["lootbox_type_id"]])
+    orders = len([o for o in (db.get_orders_awaiting_review() or []) if not o["lootbox_type_id"]])
     topups = _count(db, "get_pending_topups")
     try:
         tickets = int(db.count_open_tickets() or 0)

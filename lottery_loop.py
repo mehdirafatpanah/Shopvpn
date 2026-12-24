@@ -59,7 +59,8 @@ async def _report_result(bot, db, result):
                 msg = tr(f"🎉 تبریک! شما نفر {w['rank']} قرعه‌کشی شبانه شدید و {w['prize']:,} تومان به کیف پولتان اضافه شد.", lang)
             else:
                 continue
-            await bot.send_message(w["user_id"], msg, parse_mode="HTML")
+            import bulk_sender
+            await bulk_sender.deliver(bot, lambda: bot.send_message(w["user_id"], msg, parse_mode="HTML"))
         except Exception:
             pass
 
@@ -74,7 +75,8 @@ async def _notify_expired(bot, db, rows, template):
     for user_id, amount in rows:
         try:
             lang = db.get_user_language(user_id) if hasattr(db, "get_user_language") else "fa"
-            await bot.send_message(user_id, tr(template.format(amount=f"{amount:,}"), lang))
+            import bulk_sender
+            await bulk_sender.deliver(bot, lambda: bot.send_message(user_id, tr(template.format(amount=f"{amount:,}"), lang)))
         except Exception:
             pass
 

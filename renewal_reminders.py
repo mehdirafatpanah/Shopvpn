@@ -1,6 +1,7 @@
 #‍​‌‌​​​‌‌​‌‌​​‌​‌​‌‌​‌‌​​​‌‌​​‌​‌​‌‌​‌‌‌​​‌‌​‌‌‌‌​‌‌‌​​‌​‍
 from i18n import tr
 from notification_i18n import send_telegram, localized
+import bulk_sender
 # -*- coding: utf-8 -*-
 """
 یادآوری خودکار اتمام سرویس + کد تخفیف تشویقی تمدید
@@ -27,6 +28,10 @@ from jalali import to_jalali_str
 from md_utils import escape_md
 import report_router
 #‍​‌‌​​​‌‌​‌‌​​‌​‌​‌‌​‌‌​​​‌‌​​‌​‌​‌‌​‌‌‌​​‌‌​‌‌‌‌​‌‌‌​​‌​‍
+
+async def _deliver_telegram(bot, db, chat_id, text, **kwargs):
+    return await bulk_sender.deliver(bot, lambda: send_telegram(bot, db, chat_id, text, **kwargs))
+
 
 logger = logging.getLogger(__name__)
 
@@ -105,7 +110,7 @@ async def _send_reminder_message(bot, db, user_id, text, markup, rich_html=None)
         import rich_message
         if await rich_message.try_send_rich(bot, db, user_id, rich_html, reply_markup=markup) is not None:
             return
-    await send_telegram(bot, db, user_id, text, parse_mode="Markdown", reply_markup=markup)
+    await _deliver_telegram(bot, db, user_id, text, parse_mode="Markdown", reply_markup=markup)
 
 
 async def _send_single_reminder(bot, db, row, mark_fn, cache, kind="custom") -> bool:
@@ -364,7 +369,7 @@ async def check_and_process_auto_renewals(bot, db) -> int:
         if price <= 0 or plan["wallet_used"] < price:
             if row["auto_renew_alert_date"] != today:
                 try:
-                    await send_telegram(
+                    await _deliver_telegram(
                         bot, db, user_id,
                         tr(f"⚠️ تمدید خودکار کانفیگ «{label}» به‌دلیل کمبود موجودی کیف پول انجام نشد.\n"
                         f"مبلغ لازم: {price:,} تومان — موجودی فعلی: {wallet_credit:,} تومان.\n"
@@ -379,7 +384,7 @@ async def check_and_process_auto_renewals(bot, db) -> int:
         if not server or not server["is_active"]:
             if row["auto_renew_alert_date"] != today:
                 try:
-                    await send_telegram(
+                    await _deliver_telegram(
                         bot, db, user_id,
                         tr(f"⚠️ تمدید خودکار کانفیگ «{label}» انجام نشد؛ سرور پنل این سرویس غیرفعال یا حذف شده است.\n"
                         "لطفاً با پشتیبانی تماس بگیرید."),
@@ -400,15 +405,17 @@ async def check_and_process_auto_renewals(bot, db) -> int:
             continue
         try:
             provider = get_provider(server)
-            pool = await _db(db.quota_pool_for_custom_config, row["id"])
-            if pool:
-                # سرویس ترکیبی VPN+SSH: حجم/انقضا در استخر مشترک است، نه فقط روی پنل.
-                import renewal_engine
-                await renewal_engine.renew_pooled_service(
-                    db, provider, row["username"], pool, "full", volume_gb, duration_days, fresh=True,
-                )
-            else:
-                await provider.update_user(row["username"], add_volume_gb=volume_gb, add_days=duration_days, reset_usage=True)
+            from reseller_auto_provision import reseller_volume_charge
+            with reseller_volume_charge(db, volume_gb, f"تمدید خودکار «{label}»"):
+                pool = await _db(db.quota_pool_for_custom_config, row["id"])
+                if pool:
+                    # سرویس ترکیبی VPN+SSH: حجم/انقضا در استخر مشترک است، نه فقط روی پنل.
+                    import renewal_engine
+                    await renewal_engine.renew_pooled_service(
+                        db, provider, row["username"], pool, "full", volume_gb, duration_days, fresh=True,
+                    )
+                else:
+                    await provider.update_user(row["username"], add_volume_gb=volume_gb, add_days=duration_days, reset_usage=True)
         except PanelError:
             logger.exception("تمدید خودکار روی پنل برای کانفیگ «%s» ناموفق بود.", row["username"])
             await _db(db.add_wallet_credit, user_id, price, "order_refund", "بازگشت وجه تمدید خودکار ناموفق")
@@ -422,9 +429,13 @@ async def check_and_process_auto_renewals(bot, db) -> int:
             db.add_custom_config_history,
             row["id"], "auto_renew", f"{volume_gb} گیگ / {duration_days} روز — {price:,} تومان از کیف پول",
         )
+        try:
+            await _db(db._apply_inline_reseller_commission, user_id, int(price))
+        except Exception:
+            logger.exception("واریز کارمزد تمدید خودکار ناموفق بود (user=%s)", user_id)
         renewed += 1
         try:
-            await send_telegram(
+            await _deliver_telegram(
                 bot, db, user_id,
                 tr(f"🔄 کانفیگ «{label}» با موفقیت به‌صورت خودکار تمدید شد و {price:,} تومان از کیف پول شما کسر شد."),
             )

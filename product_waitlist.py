@@ -49,7 +49,8 @@ def bot_sender(bot):
             [InlineKeyboardButton(text=b["text"], callback_data=b["callback_data"]) for b in row]
             for row in markup["inline_keyboard"]
         ])
-        await bot.send_message(user_id, text, reply_markup=kb)
+        import bulk_sender
+        await bulk_sender.deliver(bot, lambda: bot.send_message(user_id, text, reply_markup=kb))
 
     return send
 

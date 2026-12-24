@@ -26,7 +26,7 @@ FIELDS = {
     "dsub_notice": ("🔔 اطلاعیه", "بالای صفحه‌ی وب و داخل اپ‌هایی که هدر announce را پشتیبانی می‌کنند (Hiddify، Happ...) نشان داده می‌شود.", 200, "text"),
     "dsub_support_url": ("🆘 لینک پشتیبانی", "مثلاً https://t.me/username. دکمه‌ی «پشتیبانی» پایین صفحه و هدر support-url اپ‌ها.", 300, "link"),
     "dsub_custom_btn_title": ("🔘 عنوان دکمه‌ی دلخواه", "عنوان دکمه‌ای که روی صفحه‌ی ساب نشان داده می‌شود (مثلاً «کانال ما»). خالی = دکمه نمایش داده نمی‌شود.", 40, "text"),
-    "dsub_custom_btn_url": ("🔗 لینک دکمه‌ی دلخواه", "لینکی که با لمس دکمه باز می‌شود. مثلاً https://t.me/channel. باید با https:// یا tg:// شروع شود.", 500, "link"),
+    "dsub_custom_btn_url": ("🔗 لینک دکمه‌ی دلخواه", "لینکی که با لمس دکمه باز می‌شود. مثلاً https://t.me/channel. باید با https:// یا tg:// یا karing:// شروع شود.", 500, "link"),
     "dsub_footer_text": ("📝 متن پایین صفحه", "یک خط توضیح یا قانون کوتاه پایین صفحه.", 200, "text"),
     "dsub_profile_title": ("🏷 عنوان پروفایل داخل اپ", "نامی که اپ برای این اشتراک نشان می‌دهد. متغیرها: {name} نام سرویس، {user} نام کاربری، {brand} برند.", 80, "text"),
     "dsub_update_interval": ("🔄 بازه‌ی به‌روزرسانی اپ", "هر چند ساعت اپ ساب را دوباره بگیرد (۰ = تصمیم با پنل).", 3, "int:0:168"),
@@ -505,8 +505,8 @@ def register(router: Router, db, senior_admin_only, deny_mid, replace_admin_view
                 return None, "آدرس باید با https:// شروع شود و فاصله نداشته باشد."
             return raw.rstrip("/") if key == "dsub_base_url" else raw, None
         if kind == "link":
-            if not raw.lower().startswith(("https://", "http://", "tg://")) or " " in raw:
-                return None, "لینک باید با https:// یا tg:// شروع شود و فاصله نداشته باشد."
+            if not raw.lower().startswith(("https://", "http://", "tg://", "karing://")) or " " in raw:
+                return None, "لینک باید با https:// یا tg:// یا karing:// شروع شود و فاصله نداشته باشد."
             return raw, None
         if kind == "faq":
             items = ds.parse_faq(raw)

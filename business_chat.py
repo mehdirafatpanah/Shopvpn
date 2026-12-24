@@ -200,6 +200,10 @@ def create_business_router(db, language_mw=None) -> Router:
                 logger.warning("business notify to admin %s failed", admin_id, exc_info=True)
         return delivered
 
+    async def _report(bot: Bot, conn, text: str, markup=None):
+        return await report_router.ai_report(
+            bot, db, "business_ai", _clip(text), lambda: _notify_seller(bot, conn, text, markup), markup)
+
     async def _handoff(bot: Bot, conn, chat_id: int, user, history, user_text: str, reply_text: str):
         await asyncio.to_thread(db.set_business_chat_mode, conn["id"], chat_id, "human")
         lines = [
@@ -222,18 +226,8 @@ def create_business_router(db, language_mw=None) -> Router:
             [InlineKeyboardButton(text=tr("▶️ بازگشت به حالت خودکار"), callback_data=f"bizr:{conn['id']}:{chat_id}")],
             [InlineKeyboardButton(text=tr("💬 باز کردن چت"), url=f"tg://user?id={chat_id}")],
         ])
-        await _notify_seller(bot, conn, "\n".join(lines), markup)
+        await _report(bot, conn, "\n".join(lines), markup)
         await asyncio.to_thread(db.clear_business_ai_conversation, conn["id"], chat_id)
-        # اطلاع به تاپیک AI درباره‌ی تحویل به انسان
-        event = report_router.format_event(
-            "🤝 تحویل دستیار به انسان",
-            [
-                f"👤 مشتری: {_customer_label(chat)}",
-                f"🆔 کاربر: <code>{user.id}</code>",
-                f"📝 آخرین پیام: {html.escape(user_text[:200])}",
-            ]
-        )
-        await report_router.notify(bot, db, "business_ai", event, patient=False)
 
     async def _maybe_prune():
         now = time.monotonic()
@@ -263,15 +257,20 @@ def create_business_router(db, language_mw=None) -> Router:
         )
         if not _flag(db, KEY_ENABLED):
             text += "\n\n" + tr("⚠️ قابلیت بیزنس هنوز از پنل مدیریت روشن نشده است.")
-        try:
-            admin_ids = await asyncio.to_thread(db.list_admins)
-        except Exception:
-            admin_ids = []
-        for admin_id in admin_ids:
+
+        async def _to_admins():
             try:
-                await bot.send_message(admin_id, text)
+                admin_ids = await asyncio.to_thread(db.list_admins)
             except Exception:
-                logger.warning("business connection notice to %s failed", admin_id, exc_info=True)
+                return False
+            for admin_id in admin_ids:
+                try:
+                    await bot.send_message(admin_id, text)
+                except Exception:
+                    logger.warning("business connection notice to %s failed", admin_id, exc_info=True)
+            return True
+
+        await report_router.ai_report(bot, db, "business_ai", text, _to_admins)
 
     @router.business_message()
     async def on_business_message(message: Message, bot: Bot, biz_conn):
@@ -313,15 +312,14 @@ def create_business_router(db, language_mw=None) -> Router:
                     logger.exception("business AI reply failed for user %s", user.id)
                     exc_info = str(e) if str(e) else e.__class__.__name__
                     event = report_router.format_event(
-                        "🤖 خطای دستیار هوشمند چت بیزنس",
+                        "خطای دستیار هوشمند چت بیزنس",
                         [
-                            f"👤 مشتری: {_customer_label(chat)}",
-                            f"🆔 کاربر: <code>{user.id}</code>",
-                            f"📝 متن: {html.escape(text[:200])}",
-                            f"❌ خطا: {html.escape(exc_info[:200])}",
-                        ]
-                    )
-                    await report_router.notify(bot, db, "business_ai", event, patient=False)
+                            ("مشتری", report_router.Html(_customer_label(chat))),
+                            ("کاربر", report_router.code(user.id)),
+                            ("متن", text[:200]),
+                            ("خطا", exc_info[:200]),
+                        ], icon="🤖")
+                    await _report(bot, biz_conn, event)
                     result = {"reply": FALLBACK_REPLY, "escalate": True}
                 reply = (result.get("reply") or "").strip()
                 if reply:
@@ -367,7 +365,7 @@ def create_business_router(db, language_mw=None) -> Router:
         if old:
             lines.append(f"{tr('قبل')}: {html.escape(old)}")
         lines.append(f"{tr('بعد')}: {html.escape(text)}")
-        await _notify_seller(bot, biz_conn, "\n".join(lines))
+        await _report(bot, biz_conn, "\n".join(lines))
 
     @router.deleted_business_messages()
     async def on_deleted_business_messages(event: BusinessMessagesDeleted, bot: Bot):
@@ -383,7 +381,7 @@ def create_business_router(db, language_mw=None) -> Router:
             return
         lines = [f"🗑 {tr('مشتری پیام حذف کرد')}: {_customer_label(chat)}"]
         lines.extend(html.escape(r["text"] or "") for r in rows)
-        await _notify_seller(bot, conn, "\n".join(lines))
+        await _report(bot, conn, "\n".join(lines))
 
     async def _resume(call: CallbackQuery) -> bool:
         try:

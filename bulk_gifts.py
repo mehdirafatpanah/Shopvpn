@@ -56,13 +56,16 @@ def _process_item(db, item):
         return
     try:
         provider = get_provider(server)
-        result = asyncio.run(provider.update_user(
-            item["username"],
-            add_volume_gb=float(params.get("volume_gb") or 0),
-            add_days=int(params.get("days") or 0),
-            reset_usage=False,
-            preserve_remaining=True,
-        ))
+        from contextlib import nullcontext
+        from reseller_auto_provision import reseller_volume_charge
+        with reseller_volume_charge(db, float(params.get("volume_gb") or 0), "هدیه‌ی گروهی حجم") if float(params.get("volume_gb") or 0) > 0 else nullcontext():
+            result = asyncio.run(provider.update_user(
+                item["username"],
+                add_volume_gb=float(params.get("volume_gb") or 0),
+                add_days=int(params.get("days") or 0),
+                reset_usage=False,
+                preserve_remaining=True,
+            ))
         db.apply_bulk_gift_success(
             item["id"], item["custom_config_id"],
             float(params.get("volume_gb") or 0), int(params.get("days") or 0),

@@ -420,7 +420,8 @@ async def _notify(db, bot, notes: dict) -> int:
                 continue
             name = (cc["display_name"] if "display_name" in cc.keys() and cc["display_name"] else cc["username"])
             text = build_user_message(name, new_link, link_changed=(new_link != old_visible))
-            await bot.send_message(int(user_id), text, parse_mode="HTML", disable_web_page_preview=True)
+            import bulk_sender
+            await bulk_sender.deliver(bot, lambda: bot.send_message(int(user_id), text, parse_mode="HTML", disable_web_page_preview=True))
             sent += 1
         except Exception as exc:
             logger.info("panel-migration: notify %s failed: %s", user_id, type(exc).__name__)

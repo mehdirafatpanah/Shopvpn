@@ -14,7 +14,7 @@ import logging
 from config_delivery import deliver_config_to_user
 from panel_providers import get_provider
 from reseller_auto_provision import provision_auto_config, ProvisionError
-from direct_panel_provision import provision_direct, ProvisionError as DirectProvisionError
+from direct_panel_provision import delivery_links, provision_direct, ProvisionError as DirectProvisionError
 #‍​‌‌​​​‌‌​‌‌​​‌​‌​‌‌​‌‌​​​‌‌​​‌​‌​‌‌​‌‌‌​​‌‌​‌‌‌‌​‌‌‌​​‌​‍
 from stock_alerts import check_and_notify_low_stock
 from renewal_engine import execute_renewal, RenewalError
@@ -92,7 +92,9 @@ async def finalize_paid_order(db, bot, order_id: int, notify_admins_fn=None) -> 
         duration_days = db.get_custom_config_settings()["duration_days"]
         try:
             provider = get_provider(server)
-            result = await provider.create_user(order["custom_username"], order["custom_volume_gb"], duration_days)
+            from reseller_auto_provision import reseller_volume_charge
+            with reseller_volume_charge(db, order["custom_volume_gb"], f"کانفیگ شخصی - سفارش #{order_id}"):
+                result = await provider.create_user(order["custom_username"], order["custom_volume_gb"], duration_days)
         except Exception as e:
             db.release_order_claim(order_id)
             return tr(f"⛔️ خطا در ساخت کانفیگ روی پنل: {e}\nبا پشتیبانی تماس بگیرید.")
@@ -119,7 +121,7 @@ async def finalize_paid_order(db, bot, order_id: int, notify_admins_fn=None) -> 
                 db.release_order_claim(order_id)
                 return tr(f"⚠️ پرداخت تایید شد ولی ساخت خودکار کانفیگ ناموفق بود: {e}\nبا پشتیبانی تماس بگیرید.")
             db.approve_order_auto(order_id)
-            links = [r["subscription_url"] for r in prov_results]
+            links = delivery_links(prov_results)
         else:
             results = db.take_unused_configs(order["product_id"], order["user_id"], quantity)
             if not results:

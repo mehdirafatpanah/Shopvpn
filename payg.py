@@ -8,6 +8,7 @@ in usage_snapshots. Existing purchased services are never enrolled implicitly.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import html
 import json
 import logging
@@ -1406,7 +1407,8 @@ class PaygEngine:
                             conn.execute("UPDATE payg_accounts SET last_alert_level=?,updated_at=? WHERE user_id=?",
                                          (alert["level"], _now(), alert["user_id"]))
                         try:
-                            await self.bot.send_message(alert["user_id"], alert["text"])
+                            import bulk_sender
+                            await bulk_sender.deliver(self.bot, lambda: self.bot.send_message(alert["user_id"], alert["text"]))
                         except Exception:
                             logger.warning("PAYG alert delivery failed for user=%s; threshold will not be spammed", alert["user_id"])
                 await retention_sweep(self.db, self.bot)
@@ -1526,7 +1528,8 @@ async def retention_sweep(db, bot=None) -> int:
                 logger.info("PAYG retention expired; deleted %s services for user=%s", result["deleted"], uid)
                 if bot:
                     try:
-                        await bot.send_message(uid, tr("🗑 مهلت نگهداری اشتراک شما به پایان رسید و چون کیف پول شارژ نشد، سرویس‌های آن از سرورها حذف شد."))
+                        import bulk_sender
+                        await bulk_sender.deliver(bot, lambda: bot.send_message(uid, tr("🗑 مهلت نگهداری اشتراک شما به پایان رسید و چون کیف پول شارژ نشد، سرویس‌های آن از سرورها حذف شد.")))
                     except Exception:
                         logger.warning("PAYG retention notice failed for user=%s", uid)
         except Exception:
@@ -1775,6 +1778,12 @@ PAYG_DELIVERY_TEXT_KEY = "payg_delivery_text"
 PAYG_DELIVERY_PHOTO_KEY = "payg_delivery_photo"
 PAYG_DELIVERY_TEXT_MAX = 3500
 _CAPTION_LIMIT = 1024
+
+
+def image_version(db) -> str:
+    """نسخه‌ی تصویر ذخیره‌شده‌ی PayG (برای تازه شدن کش مینی‌اپ)؛ خالی یعنی تصویری ثبت نشده."""
+    file_id = str(db.get_setting(PAYG_DELIVERY_PHOTO_KEY, "") or "").strip()
+    return hashlib.sha1(file_id.encode()).hexdigest()[:12] if file_id else ""
 
 
 def render_delivery_text(db, default_text: str, username: str, safe_url: str) -> str:
@@ -2503,4 +2512,5 @@ def miniapp_overview(db, uid: int) -> dict:
         "services": services, "history": history,
         "emoji": menu_button_parts(db)[0], "title": menu_button_parts(db)[1],
         "button_color": get_payg_color(db),
+        "image_version": image_version(db),
     }

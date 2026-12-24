@@ -1567,6 +1567,9 @@ def ai_agents_hub_kb(db) -> InlineKeyboardMarkup:
         [InlineKeyboardButton(text=tr("🧠 انتخاب مدل"), callback_data="adm_ai_set_model")],
         [InlineKeyboardButton(text=tr("🤖 دستیار پشتیبانی و سوالات متداول"), callback_data="adm_ai_support_settings")],
         [InlineKeyboardButton(text=tr("🛒 دستیار هوشمند خرید"), callback_data="adm_xs_g:ai_buy_guide")],
+        [InlineKeyboardButton(
+            text=f"{'🟢' if db.get_setting('ai_reports_to_topic', '0') == '1' else '🔴'} {tr('ارسال گزارش‌ها به تاپیک هوش مصنوعی')}",
+            callback_data="adm_ai_reports_topic")],
         [InlineKeyboardButton(text=tr("⬅️ بازگشت"), callback_data="adm_cat:access")],
     ]
     return InlineKeyboardMarkup(inline_keyboard=rows)

@@ -22,6 +22,8 @@ import re
 import urllib.parse
 from datetime import datetime, timezone
 
+from typing import Optional
+
 import aiohttp
 
 from jalali import to_jalali_str
@@ -391,11 +393,31 @@ def _pool_override_sync(link: str):
         return None
 
 
+async def panel_sub_info(db, link: str) -> Optional[dict]:
+    """مصرف/سقف/انقضا از خودِ پنل، برای پنل‌هایی که لینک اشتراکشان هدر مصرف ندارد (Doctor DNS)."""
+    import asyncio
+    try:
+        cc = await asyncio.to_thread(db.ds_find_config_by_sub_url, link)
+        if cc is None or not cc["panel_server_id"]:
+            return None
+        server = await asyncio.to_thread(db.get_panel_server, int(cc["panel_server_id"]))
+        if not server or str(server["panel_type"] or "").lower() != "doctordns":
+            return None
+        from panel_providers import get_provider
+        info = await asyncio.wait_for(get_provider(server).get_sub_info(cc["username"]), timeout=10)
+        return dict(info, ok=True, title=None)
+    except Exception:
+        _log.warning("panel sub info failed", exc_info=True)
+        return None
+
+
 async def fetch_sub_info(link: str) -> dict:
     """فراخوانی اصلی؛ برای سرویس‌های ترکیبی VPN+SSH مصرف و سقف را از استخر مشترک می‌خواند."""
     import asyncio
     result = await _fetch_sub_info_raw(link)
     pool = await asyncio.to_thread(_pool_override_sync, link)
+    if not result.get("ok") and _pool_db is not None:
+        result = await panel_sub_info(_pool_db, link) or result
     if pool:
         base = result if result.get("ok") else {"ok": True, "title": None, "expire": None}
         result = dict(base)

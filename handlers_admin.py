@@ -30,6 +30,7 @@ from aiogram.types import Message, CallbackQuery, FSInputFile, BufferedInputFile
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.storage.base import StorageKey
 from aiogram.filters import Command, StateFilter
+import bulk_sender
 from aiogram.exceptions import TelegramBadRequest, TelegramRetryAfter
 from force_join import is_channel_member, missing_channels, diagnose_channel
 from force_join_channels import parse_channels, serialize_channels
@@ -95,7 +96,7 @@ from panel_providers import (
     SINGLE_INBOUND_PANEL_TYPES, TOKEN_ONLY_PANEL_TYPES, SECRET_PROMPTS, TEMPLATE_PROMPTS, TEMPLATE_VALUE_LABELS,
 )
 from reseller_auto_provision import provision_auto_config, get_credit_bot_local_panel_id, ProvisionError
-from direct_panel_provision import provision_direct, ProvisionError as DirectProvisionError
+from direct_panel_provision import delivery_links, provision_direct, ProvisionError as DirectProvisionError
 from renewal_engine import execute_renewal, RenewalError
 from states import (
     AdminAIChat,
@@ -1406,14 +1407,8 @@ def create_admin_router(db, is_main_bot: bool = True, bot_manager=None) -> Route
             db.log_admin_action, call.from_user.id, "bulk_wallet_credit",
             f"{updated} کاربر | {amount:,} تومان هرکدام | فیلتر: {data.get('status_filter')}/{data.get('user_type_filter')}",
         )
-        sent = 0
-        failed = 0
-        for uid in user_ids:
-            try:
-                await call.bot.send_message(uid, notification)
-                sent += 1
-            except Exception:
-                failed += 1
+        sent, failed = await bulk_sender.broadcast(
+            call.bot, user_ids, lambda uid: call.bot.send_message(uid, notification))
         await state.clear()
         await safe_edit(
             call,
@@ -4184,11 +4179,13 @@ def create_admin_router(db, is_main_bot: bool = True, bot_manager=None) -> Route
                 return
             try:
                 provider = get_provider(server)
-                result = await provider.create_user(
-                    username=order["custom_username"],
-                    volume_gb=order["custom_volume_gb"],
-                    duration_days=duration_days,
-                )
+                from reseller_auto_provision import reseller_volume_charge
+                with reseller_volume_charge(db, order["custom_volume_gb"], f"کانفیگ شخصی - سفارش #{order_id}"):
+                    result = await provider.create_user(
+                        username=order["custom_username"],
+                        volume_gb=order["custom_volume_gb"],
+                        duration_days=duration_days,
+                    )
             except PanelUsernameTakenError:
                 await asyncio.to_thread(db.release_order_claim, order_id)
                 await call.answer(db.get_text('handlers_admin.auto_14118989', '⛔️ این نام کاربری روی پنل تکراری است؛ از کاربر بخواه نام دیگری انتخاب کند.'), show_alert=True)
@@ -4263,7 +4260,7 @@ def create_admin_router(db, is_main_bot: bool = True, bot_manager=None) -> Route
                 await send_telegram(bot, db, order["user_id"], f"✅ خرید شما تایید شد!\n📦 محصول: {product['name']}")
                 await deliver_config_to_user(
                     bot, order["user_id"], product["name"],
-                    [r["subscription_url"] for r in prov_results], final_price=order["final_price"], order_id=order_id, db=db,
+                    delivery_links(prov_results), final_price=order["final_price"], order_id=order_id, db=db,
                 )
                 await _notify_user_inline_menu(bot, order["user_id"])
             except Exception:
@@ -6189,18 +6186,11 @@ def create_admin_router(db, is_main_bot: bool = True, bot_manager=None) -> Route
                 f"⏳ {expiry_txt}\n\n"
                 "این کد فقط یک‌بار و فقط برای شما قابل استفاده است."
             )
-            for _attempt in range(3):
-                try:
-                    await send_telegram(bot, db, uid, text, parse_mode="Markdown")
-                    success += 1
-                    break
-                except TelegramRetryAfter as e:
-                    await asyncio.sleep(e.retry_after + 1)
-                    continue
-                except Exception:
-                    failed += 1
-                    break
-            await asyncio.sleep(0.05)
+            try:
+                await bulk_sender.deliver(bot, lambda: send_telegram(bot, db, uid, text, parse_mode="Markdown"))
+                success += 1
+            except Exception:
+                failed += 1
         filters_label = _bulk_disc_filters_label(filters, no_purchase_days)
         (await asyncio.to_thread(
             db.log_admin_action, call.from_user.id, "bulk_discount",
@@ -9622,14 +9612,7 @@ def create_admin_router(db, is_main_bot: bool = True, bot_manager=None) -> Route
             f"بازنشانی کانفیگ تست برای {len(user_ids)} کاربر",
         ))
         status_msg = await message.answer(tr(f"⏳ در حال ارسال پیام به {len(user_ids)} کاربر..."))
-        sent = 0
-        for uid in user_ids:
-            try:
-                await bot.send_message(uid, text)
-                sent += 1
-            except Exception:
-                pass
-            await asyncio.sleep(0.05)
+        sent, _ = await bulk_sender.broadcast(bot, user_ids, lambda uid: bot.send_message(uid, text))
         try:
             await status_msg.delete()
         except Exception:
@@ -13660,17 +13643,11 @@ def create_admin_router(db, is_main_bot: bool = True, bot_manager=None) -> Route
         await call.answer(tr("📍 آن‌پین شروع شد."))
         ok = failed = 0
         for row in pins:
-            for _attempt in range(3):
-                try:
-                    await bot.unpin_chat_message(row["chat_id"], row["message_id"])
-                    ok += 1
-                    break
-                except TelegramRetryAfter as e:
-                    await asyncio.sleep(e.retry_after + 1)
-                except Exception:
-                    failed += 1
-                    break
-            await asyncio.sleep(0.05)
+            try:
+                await bulk_sender.deliver(bot, lambda: bot.unpin_chat_message(row["chat_id"], row["message_id"]))
+                ok += 1
+            except Exception:
+                failed += 1
         await asyncio.to_thread(db.log_admin_action, call.from_user.id, "broadcast_unpin", f"ok={ok}, failed={failed}")
         await call.message.answer(
             f"{tr('📍 آن‌پین آخرین ارسال تمام شد.')}\n{tr('✅ موفق')}: {ok}\n{tr('❌ ناموفق')}: {failed}",
@@ -14161,48 +14138,43 @@ def create_admin_router(db, is_main_bot: bool = True, bot_manager=None) -> Route
                 deeplink_markup = InlineKeyboardMarkup(inline_keyboard=[
                     [InlineKeyboardButton(text=b["text"], url=start_base + b["token"])] for b in deeplink_buttons
                 ])
-            for uid in user_ids:
-                if job["cancel"]:
-                    break
-                # برای لیست‌های بزرگ بدون تاخیر/تلاش مجدد، خیلی زود به محدودیت flood تلگرام
-                # می‌خوردیم؛ پس TelegramRetryAfter صبر و دوباره تلاش می‌شود.
-                for _attempt in range(3):
+            async def send(call):
+                return await bulk_sender.deliver(bot, call)
+
+            async def send_cta(uid):
+                try:
+                    await send(lambda: bot.send_message(uid, tr("👇 برای ادامه از دکمه زیر استفاده کن:"), reply_markup=deeplink_markup))
+                except Exception:
+                    logging.getLogger(__name__).warning("broadcast deeplink CTA failed for user %s", uid)
+
+            async with bulk_sender.queue(bot):
+                for uid in user_ids:
+                    if job["cancel"]:
+                        break
                     try:
                         if forward_mode and len(message_ids) == 1:
-                            sent_messages = [await bot.forward_message(uid, from_chat_id=chat_id, message_id=message_ids[0])]
+                            sent_messages = [await send(lambda: bot.forward_message(uid, from_chat_id=chat_id, message_id=message_ids[0]))]
                             if deeplink_markup:
-                                try:
-                                    await bot.send_message(uid, tr("👇 برای ادامه از دکمه زیر استفاده کن:"), reply_markup=deeplink_markup)
-                                except Exception:
-                                    logging.getLogger(__name__).warning("broadcast deeplink CTA failed for user %s", uid)
+                                await send_cta(uid)
                         elif len(message_ids) == 1:
-                            sent_messages = [await bot.copy_message(uid, from_chat_id=chat_id, message_id=message_ids[0], reply_markup=deeplink_markup)]
+                            sent_messages = [await send(lambda: bot.copy_message(uid, from_chat_id=chat_id, message_id=message_ids[0], reply_markup=deeplink_markup))]
                         else:
                             from telegram_media import copy_messages as _copy_media_messages
-                            sent_messages = await _copy_media_messages(bot, uid, chat_id, message_ids)
+                            sent_messages = await send(lambda: _copy_media_messages(bot, uid, chat_id, message_ids))
                             if deeplink_markup:
-                                try:
-                                    await bot.send_message(uid, tr("👇 برای ادامه از دکمه زیر استفاده کن:"), reply_markup=deeplink_markup)
-                                except Exception:
-                                    logging.getLogger(__name__).warning("broadcast deeplink CTA failed for user %s", uid)
+                                await send_cta(uid)
                         job["success"] += 1
                         if seconds > 0:
                             sent_targets.extend((uid, item.message_id) for item in sent_messages)
                         if pin_after_send and sent_messages:
                             try:
-                                await bot.pin_chat_message(uid, sent_messages[0].message_id, disable_notification=True)
+                                await send(lambda: bot.pin_chat_message(uid, sent_messages[0].message_id, disable_notification=True))
                                 job["pinned"] += 1
                                 await asyncio.to_thread(db.add_broadcast_pin, int(job["started"]), uid, sent_messages[0].message_id)
                             except Exception:
                                 pass
-                        break
-                    except TelegramRetryAfter as e:
-                        await asyncio.sleep(e.retry_after + 1)
-                        continue
                     except Exception:
                         job["failed"] += 1
-                        break
-                await asyncio.sleep(0.05)
             for uid, mid in sent_targets:
                 await schedule_message_autodelete(db, uid, mid, seconds)
             job["status"] = "cancelled" if job["cancel"] else "done"
@@ -15148,6 +15120,19 @@ def create_admin_router(db, is_main_bot: bool = True, bot_manager=None) -> Route
             return await deny_support(call)
         await _show_ai_agents_hub(call, state)
         await call.answer()
+
+    @router.callback_query(F.data == "adm_ai_reports_topic")
+    async def cb_admin_ai_reports_topic(call: CallbackQuery, state: FSMContext):
+        if not full_admin_only(call.from_user.id):
+            return await deny_support(call)
+        value = "0" if report_router.ai_reports_to_topic(db) else "1"
+        await asyncio.to_thread(db.set_setting, report_router.AI_REPORTS_TO_TOPIC_KEY, value)
+        await asyncio.to_thread(db.log_admin_action, call.from_user.id, "ai_reports_topic", f"value={value}")
+        await _show_ai_agents_hub(call, state)
+        if value == "1" and report_router.get_chat_id(db) is None:
+            await call.answer(tr("گروه گزارش تنظیم نشده؛ تا آن زمان گزارش‌ها به چت خصوصی می‌روند."), show_alert=True)
+        else:
+            await call.answer()
 
     @router.callback_query(F.data == "adm_ai_providers")
     async def cb_admin_ai_providers(call: CallbackQuery, state: FSMContext):
@@ -17307,10 +17292,13 @@ def create_admin_router(db, is_main_bot: bool = True, bot_manager=None) -> Route
         add_vol = amount if kind == "vol" else 0
         add_days = amount if kind == "day" else 0
         try:
-            await get_provider(server).update_user(
-                cc["username"], add_volume_gb=add_vol, add_days=add_days,
-                reset_usage=False, preserve_remaining=False,
-            )
+            from contextlib import nullcontext
+            from reseller_auto_provision import reseller_volume_charge
+            with reseller_volume_charge(db, add_vol, f"افزودن حجم به «{cc['username']}»") if (add_vol) > 0 else nullcontext():
+                await get_provider(server).update_user(
+                    cc["username"], add_volume_gb=add_vol, add_days=add_days,
+                    reset_usage=False, preserve_remaining=False,
+                )
         except PanelError as e:
             await message.answer(tr(f"⛔️ ناموفق بود: {e}"))
             return

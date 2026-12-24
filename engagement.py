@@ -82,7 +82,8 @@ async def process_milestones(db, bot, user_id: int):
         if result["box"]:
             lines.append(f"📦 یک «{html.escape(result['box'])}» به صندوق‌هایت اضافه شد.")
         try:
-            await bot.send_message(user_id, "\n".join(lines))
+            import bulk_sender
+            await bulk_sender.deliver(bot, lambda: bot.send_message(user_id, "\n".join(lines)))
         except Exception:
             _log.info("milestone notice to %s failed", user_id)
 

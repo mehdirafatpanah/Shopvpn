@@ -56,6 +56,7 @@ from panel_health import panel_health_loop
 from cron_checks import cron_loop
 from daily_report import daily_report_loop
 from cleanup_loop import cleanup_loop
+from panel_limit_sync import panel_limit_sync_loop
 from lottery_loop import lottery_loop
 from signup_gift import signup_gift_loop
 from welcome_gift import welcome_gift_loop
@@ -99,23 +100,21 @@ async def scheduled_broadcast_loop(bot, db):
                     user_ids = await asyncio.to_thread(db.get_user_ids_by_service_state, target)
                 else:
                     user_ids = await asyncio.to_thread(db.get_all_user_ids)
-                sent=failed=0
-                for uid in user_ids:
-                    try:
-                        if job["source_chat_id"] and job["source_message_id"]:
-                            import json
-                            from telegram_media import copy_messages as _copy_media_messages
-                            try:
-                                media_ids = json.loads(job["source_message_ids"] or "[]") if "source_message_ids" in job.keys() else []
-                            except Exception:
-                                media_ids = []
-                            await _copy_media_messages(bot, uid, job["source_chat_id"], media_ids or [job["source_message_id"]])
-                        else:
-                            await send_scheduled_broadcast(bot, uid, job["message_text"])
-                        sent+=1
-                    except Exception:
-                        failed+=1
-                    await asyncio.sleep(0.05)
+                import json
+                import bulk_sender
+                from telegram_media import copy_messages as _copy_media_messages
+                try:
+                    media_ids = json.loads(job["source_message_ids"] or "[]") if "source_message_ids" in job.keys() else []
+                except Exception:
+                    media_ids = []
+
+                async def send_one(uid):
+                    if job["source_chat_id"] and job["source_message_id"]:
+                        await _copy_media_messages(bot, uid, job["source_chat_id"], media_ids or [job["source_message_id"]])
+                    else:
+                        await send_scheduled_broadcast(bot, uid, job["message_text"])
+
+                sent, failed = await bulk_sender.broadcast(bot, user_ids, send_one)
                 await asyncio.to_thread(db.mark_scheduled_broadcast, job["id"], "sent", sent, failed)
                 await report_router.notify(bot, db, "campaign", report_router.format_event(
                     "ارسال همگانی زمان‌بندی‌شده انجام شد", [
@@ -643,6 +642,7 @@ class BotManager:
         scheduled_broadcast_task = asyncio.create_task(scheduled_broadcast_loop(bot, db))
         channel_post_task = asyncio.create_task(channel_post_loop(bot, db))
         cleanup_task = asyncio.create_task(cleanup_loop(bot, db))
+        limit_sync_task = asyncio.create_task(panel_limit_sync_loop(db))
         lottery_task = asyncio.create_task(lottery_loop(bot, db))
         reseller_expiry_task = asyncio.create_task(db.reseller_expiry_loop(bot))
         signup_gift_task = asyncio.create_task(signup_gift_loop(bot, db))
@@ -672,7 +672,7 @@ class BotManager:
             "temp_msg_task": temp_msg_task, "extra_gateway_task": extra_gateway_task,
             "panel_health_task": panel_health_task, "payg_task": payg_task, "cron_task": cron_task, "daily_report_task": daily_report_task,
             "scheduled_broadcast_task": scheduled_broadcast_task, "channel_post_task": channel_post_task,
-            "cleanup_task": cleanup_task, "lottery_task": lottery_task,
+            "cleanup_task": cleanup_task, "limit_sync_task": limit_sync_task, "lottery_task": lottery_task,
             "reseller_expiry_task": reseller_expiry_task, "signup_gift_task": signup_gift_task, "welcome_gift_task": welcome_gift_task,
             "gift_expiry_task": gift_expiry_task, "audit_task": audit_task,
             "season_task": season_task, "quiz_task": quiz_task, "update_check_task": update_check_task,
@@ -686,7 +686,7 @@ class BotManager:
         "reminder_task", "connect_alert_task", "churn_offer_task", "backup_task",
         "scheduled_broadcast_task", "channel_post_task", "cache_refresh_task", "temp_msg_task",
         "extra_gateway_task", "panel_health_task", "payg_task", "cron_task", "daily_report_task",
-        "cleanup_task", "lottery_task", "reseller_expiry_task", "signup_gift_task", "welcome_gift_task",
+        "cleanup_task", "limit_sync_task", "lottery_task", "reseller_expiry_task", "signup_gift_task", "welcome_gift_task",
         "gift_expiry_task", "audit_task", "season_task", "quiz_task", "update_check_task",
         "userbot_task", "leak_dedicated_task",
     )

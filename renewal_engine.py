@@ -184,6 +184,19 @@ def _carry_flags(order):
 
 
 async def execute_renewal(db, order) -> str:
+    """تمدید را اجرا می‌کند؛ در بات نماینده VIP حجم تمدید از اعتبار او کم می‌شود."""
+    if order["renewal_mode"] not in ("full", "volume"):
+        return await _execute_renewal(db, order)
+    from reseller_auto_provision import reseller_volume_charge, ResellerCreditError
+    try:
+        with reseller_volume_charge(db, order["renewal_add_volume_gb"] or 0,
+                                    f"تمدید سرویس - سفارش #{order['id']}"):
+            return await _execute_renewal(db, order)
+    except ResellerCreditError as e:
+        raise RenewalError(str(e)) from e
+
+
+async def _execute_renewal(db, order) -> str:
     """تمدید واقعی را روی پنل/بوکینگ محلی اعمال می‌کند و متن نتیجه را برمی‌گرداند.
     در صورت شکست RenewalError صادر می‌شود (مبلغ را خودِ فراخوان باید مدیریت کند)."""
     kind = order["renewal_target_kind"]

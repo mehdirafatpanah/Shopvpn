@@ -117,6 +117,8 @@ GROUP_CALLBACK_PREFIXES = (
     "lk:rot:", "lk:warn:", "lk:ign:",
     "adm_user_configs:",
     "grp_tk_view:", "grp_tk_reply:",
+    "bizr:",
+    "ubr:",
 )
 RETRY_AFTER_CAP = 30
 
@@ -479,6 +481,21 @@ async def report(bot, db, topic_key: str, text: str, reply_markup=None, senior_o
 # ---------------------------------------------------------------------------
 # قالب یکسان برای رویدادهای جدید + ارسال فقط-به-گروه (بدون فالبک پیام خصوصی)
 # ---------------------------------------------------------------------------
+
+AI_REPORTS_TO_TOPIC_KEY = "ai_reports_to_topic"
+
+
+def ai_reports_to_topic(db) -> bool:
+    return str(db.get_setting(AI_REPORTS_TO_TOPIC_KEY, "0")).strip() == "1"
+
+
+async def ai_report(bot, db, topic_key: str, text: str, send_private, reply_markup=None) -> bool:
+    """گزارش هوش مصنوعی دقیقاً به یک مقصد: تاپیک (گزینه روشن) یا چت خصوصی (خاموش).
+    اگر ارسال به تاپیک ممکن نشود، به چت خصوصی می‌رود تا گزارش گم نشود."""
+    if ai_reports_to_topic(db) and await notify(bot, db, topic_key, text, reply_markup):
+        return True
+    return bool(await send_private())
+
 
 class Html(str):
     """رشته‌ای که قبلاً امن/HTML شده و دوباره escape نمی‌شود."""

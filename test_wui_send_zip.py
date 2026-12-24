@@ -1,6 +1,8 @@
 # -*- coding: utf-8 -*-
 """گزینه‌ی «ارسال فایل ZIP» پنل W-UI: روشن = زیپ خام، خاموش = فایل‌های بیرون‌آمده از زیپ."""
+import io
 import os
+import zipfile
 import unittest
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -23,7 +25,11 @@ class WuiSendZipTests(unittest.IsolatedAsyncioTestCase):
         db.ds_find_config_by_sub_url.return_value = {"id": 1, "username": "u1", "panel_server_id": 5}
         db.get_panel_server.return_value = server
         provider = MagicMock()
-        provider.get_config_zip = AsyncMock(return_value=b"PK\x03\x04" + b"x" * 500)
+        archive = io.BytesIO()
+        with zipfile.ZipFile(archive, "w") as zf:
+            zf.writestr("dir/کاربر.conf", "[Interface]\nPrivateKey=x")
+            zf.writestr("b.ovpn", "client")
+        provider.get_config_zip = AsyncMock(return_value=archive.getvalue())
         provider.get_config_files = AsyncMock(return_value=[
             {"kind": "wireguard", "filename": "a.conf", "text": "[Interface]\nPrivateKey=x"},
             {"kind": "openvpn", "filename": "b.ovpn", "text": "client\nremote x 1194"},
@@ -52,7 +58,10 @@ class WuiSendZipTests(unittest.IsolatedAsyncioTestCase):
         files, provider = await self._collect({"panel_type": "wui", "wui_send_zip": 1})
         self.assertEqual(len(files), 1)
         self.assertTrue(files[0]["filename"].endswith(".zip"))
-        self.assertTrue(files[0]["content"].startswith(b"PK"))
+        with zipfile.ZipFile(io.BytesIO(files[0]["content"])) as zf:
+            self.assertIsNone(zf.testzip())
+            self.assertEqual(len(zf.namelist()), 2)
+            self.assertTrue(all(n.isascii() and "/" not in n for n in zf.namelist()))
         provider.get_config_files.assert_not_awaited()
 
     async def test_on_with_empty_zip_sends_nothing(self):

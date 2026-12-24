@@ -510,7 +510,7 @@ EXTRA_SETTINGS_GROUPS: List[Dict[str, Any]] = [
             _ta("dsub_notice", "اعلان بالای صفحه", ""),
             _t("dsub_support_url", "لینک پشتیبانی (t.me/... یا https://...)", ""),
             _t("dsub_custom_btn_title", "عنوان دکمه‌ی دلخواه صفحه (خالی = بدون دکمه)", ""),
-            _t("dsub_custom_btn_url", "لینک دکمه‌ی دلخواه (https:// یا tg://)", ""),
+            _t("dsub_custom_btn_url", "لینک دکمه‌ی دلخواه (https:// یا tg:// یا karing://)", ""),
             _t("dsub_footer_text", "متن پایین صفحه", ""),
             _sel("dsub_theme", "تم صفحه", [["auto", "خودکار"], ["light", "روشن"], ["dark", "تیره"]], "auto"),
             _b("dsub_show_configs", "نمایش کانفیگ‌ها", "1"),

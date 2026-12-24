@@ -42,7 +42,8 @@ DSUB_DEFAULTS: Dict[str, str] = {
     "dsub_support_url": "",             # لینک پشتیبانی (t.me/... یا https://...)
     "dsub_footer_text": "",             # متن پایین صفحه
     "dsub_custom_btn_title": "",        # عنوان دکمه‌ی دلخواه صفحه (خالی = دکمه نمایش داده نمی‌شود)
-    "dsub_custom_btn_url": "",          # لینک دکمه‌ی دلخواه (https:// یا http:// یا tg://)
+    "dsub_custom_btn_url": "",          # لینک دکمه‌ی دلخواه (https:// یا http:// یا tg:// یا karing://)
+    "dsub_buttons": "",                 # دکمه‌های دلخواه به ترتیب نمایش: JSON [{"t": عنوان, "u": لینک}]
     "dsub_theme": "auto",               # auto / light / dark
     "dsub_style": "minimal",             # minimal / modern / glass / cyberpunk / classic
     "dsub_accent_color": "#6366F1",
@@ -1456,7 +1457,7 @@ def public_panel_name(name, index: int) -> str:
 
 CUSTOM_BTN_TITLE_MAX = 40
 CUSTOM_BTN_URL_MAX = 500
-_CUSTOM_BTN_URL_RE = re.compile(r"^(?:https?|tg)://\S+$", re.I)
+_CUSTOM_BTN_URL_RE = re.compile(r"^(?:https?|tg|karing)://\S+$", re.I)
 
 
 def custom_button(settings: Dict[str, str]) -> Optional[dict]:
@@ -1468,15 +1469,55 @@ def custom_button(settings: Dict[str, str]) -> Optional[dict]:
     return {"t": title, "u": url}
 
 
+CUSTOM_BTNS_MAX = 10
+
+
+def _parse_buttons(raw) -> Optional[list]:
+    try:
+        items = json.loads(raw or "[]")
+    except (TypeError, ValueError):
+        return None
+    return items if isinstance(items, list) else None
+
+
+def custom_buttons(settings: Dict[str, str]) -> List[dict]:
+    """همه‌ی دکمه‌های معتبر صفحه: دکمه‌ی تکی (تنظیم ربات) و سپس فهرست پنل وب."""
+    out = []
+    single = custom_button(settings)
+    if single:
+        out.append(single)
+    for item in _parse_buttons(settings.get("dsub_buttons")) or []:
+        if not isinstance(item, dict):
+            continue
+        button = custom_button({"dsub_custom_btn_title": item.get("t"), "dsub_custom_btn_url": item.get("u")})
+        if button:
+            out.append(button)
+    return out[:CUSTOM_BTNS_MAX]
+
+
 def validate_custom_btn_value(key: str, value: str) -> Optional[str]:
     """پیام خطا برای مقدار نامعتبر عنوان/لینک دکمه‌ی دلخواه؛ None = درست (خالی هم درست است = بدون دکمه)."""
     value = (value or "").strip()
     if not value:
         return None
+    if key == "dsub_buttons":
+        items = _parse_buttons(value)
+        if items is None or len(items) > CUSTOM_BTNS_MAX:
+            return f"فهرست دکمه‌ها نامعتبر است (حداکثر {CUSTOM_BTNS_MAX} دکمه)."
+        for item in items:
+            title = str(item.get("t") or "").strip() if isinstance(item, dict) else ""
+            url = str(item.get("u") or "").strip() if isinstance(item, dict) else ""
+            if not title or not url:
+                return "هر دکمه باید هم عنوان و هم لینک داشته باشد."
+            error = (validate_custom_btn_value("dsub_custom_btn_title", title)
+                     or validate_custom_btn_value("dsub_custom_btn_url", url))
+            if error:
+                return f"دکمه «{title[:40]}»: {error}"
+        return None
     if key == "dsub_custom_btn_title" and len(value) > CUSTOM_BTN_TITLE_MAX:
         return f"عنوان دکمه حداکثر {CUSTOM_BTN_TITLE_MAX} نویسه باشد."
     if key == "dsub_custom_btn_url" and (len(value) > CUSTOM_BTN_URL_MAX or not _CUSTOM_BTN_URL_RE.match(value)):
-        return "لینک دکمه باید با https:// یا http:// یا tg:// شروع شود و فاصله نداشته باشد."
+        return "لینک دکمه باید با https:// یا http:// یا tg:// یا karing:// شروع شود و فاصله نداشته باشد."
     return None
 
 
@@ -1498,7 +1539,7 @@ def build_page_data(cc, info: dict, uris: List[str], settings: Dict[str, str], b
         remark = uri_remark(uri)
         configs.append({"n": remark or "config", "f": uri_flag(remark), "p": uri_protocol(uri), "u": uri})
     support = (settings.get("dsub_support_url") or "").strip()
-    if support and not support.lower().startswith(("http://", "https://", "tg://")):
+    if support and not support.lower().startswith(("http://", "https://", "tg://", "karing://")):
         support = ""
     logo = (settings.get("dsub_logo_url") or "").strip()
     if not logo.lower().startswith("https://"):
@@ -1520,6 +1561,7 @@ def build_page_data(cc, info: dict, uris: List[str], settings: Dict[str, str], b
         "notice": (settings.get("dsub_notice") or "").strip(),
         "support": support, "footer": (settings.get("dsub_footer_text") or "").strip(),
         "btn": custom_button(settings),
+        "btns": custom_buttons(settings),
         "theme": theme if theme in THEMES else "auto",
         "style": settings.get("dsub_style", "minimal") if settings.get("dsub_style") in ("minimal", "modern", "glass", "cyberpunk", "classic") else "minimal",
         "accent": settings.get("dsub_accent_color", "#6366F1") if re.fullmatch(r"#[0-9a-fA-F]{6}", settings.get("dsub_accent_color", "")) else "#6366F1",
@@ -1546,9 +1588,8 @@ def build_page_data(cc, info: dict, uris: List[str], settings: Dict[str, str], b
         "dns": dns_item,
         "panels": panel_items,
         "apps": apps_resolved,
-        "main": ({"show": False, "title": "", "apps": {}} if settings.get("dsub_main_app_show") == "0" else
-                 {"show": True, "title": main_app_title(settings),
-                  "apps": resolve_main_apps(settings, apps_resolved)}),
+        "main": {"show": settings.get("dsub_main_app_show") != "0", "title": main_app_title(settings),
+                 "apps": resolve_main_apps(settings, apps_resolved)},
         "faq": [list(x) for x in resolve_faq(settings)],
         "series": series,
     }
