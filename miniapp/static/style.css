@@ -391,7 +391,10 @@ main::-webkit-scrollbar-thumb { background: var(--glass-brd); border-radius: 4px
 /* رنگ فونت «تعداد محصولات/زیردسته» در کارت دسته‌ها (تغییر رنگ فقط از همین متغیر) */
 :root { --cat-count-color: #0ea5e9; }
 .cat-count { color: var(--cat-count-color); font-weight: 700; }
-.list-row[style*="color:#fff"] .cat-count { color: #fff; opacity: .92; }
+.list-row.tinted .list-row-title,
+.list-row.tinted .list-row-sub,
+.list-row.tinted .list-row-chev,
+.list-row.tinted .cat-count { color: var(--row-fg); }
 
 /* قاب عکس دسته و زیردسته */
 .cat-frame {

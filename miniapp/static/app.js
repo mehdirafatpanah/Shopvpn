@@ -745,15 +745,13 @@ async function renderTicketsList(body) {
       if (deptSel && deps.length) {
         deptSel.innerHTML = deps.map((d) => `<option value="${d.id}">${escHtml(d.emoji || "🧩")} ${escHtml(d.name)}</option>`).join("");
         const deptBtns = document.getElementById("new-ticket-dept-btns");
-        const deptHex = { primary: "#2563eb", success: "#16a34a", danger: "#dc2626" };
         const paintDept = () => deptBtns.querySelectorAll("button[data-dept]").forEach((b) => {
           const on = b.dataset.dept === deptSel.value;
           b.style.opacity = on ? "1" : "0.6";
           b.style.boxShadow = on ? "0 0 0 2px var(--cyan, #22d3ee)" : "none";
         });
         deptBtns.innerHTML = deps.map((d) => {
-          const hex = deptHex[d.button_color];
-          return `<button type="button" class="btn" data-dept="${d.id}" style="width:auto;flex:1 1 40%;${hex ? `background:${hex};color:#fff;border-color:${hex};` : ""}">${escHtml(d.emoji || "🧩")} ${escHtml(d.name)}</button>`;
+          return `<button type="button" class="btn" data-dept="${d.id}" style="width:auto;flex:1 1 40%;${tintStyle(d.button_color)}">${escHtml(d.emoji || "🧩")} ${escHtml(d.name)}</button>`;
         }).join("");
         deptBtns.querySelectorAll("button[data-dept]").forEach((b) => b.addEventListener("click", () => {
           deptSel.value = b.dataset.dept;
@@ -2637,7 +2635,8 @@ async function loadCategoryImage(catId) {
   if (_catImgCache[key] === undefined) {
     _catImgCache[key] = (async () => {
       try {
-        const res = await fetch(withTenant(`/api/catalog/categories/${catId}/image`), { headers: { "X-Init-Data": initData } });
+        const path = key.startsWith("payg-") ? `/api/payg/image?v=${key.slice(5)}` : `/api/catalog/categories/${catId}/image`;
+        const res = await fetch(withTenant(path), { headers: { "X-Init-Data": initData } });
         if (!res.ok) return null;
         return URL.createObjectURL(await res.blob());
       } catch (e) { return null; }
@@ -2653,6 +2652,12 @@ function hydrateCategoryImages(root) {
     if (url) { img.src = url; img.onload = () => frame && frame.classList.add("loaded"); }
     else if (frame) { frame.classList.add("failed"); }
   });
+}
+
+const BUTTON_TINTS = { primary: ["#2563eb", "#000"], success: ["#16a34a", "#000"], danger: ["#dc2626", "#000"] };
+function tintStyle(color) {
+  const tint = BUTTON_TINTS[color];
+  return tint ? `background:${tint[0]};border-color:${tint[0]};color:${tint[1]};--row-fg:${tint[1]};` : "";
 }
 
 let storeCategoryView = null; // null = دسته‌های اصلی، عدد = دسته‌ی انتخاب‌شده
@@ -2672,9 +2677,11 @@ async function renderStore() {
       try {
         const paygInfo = await api("/api/payg/info");
         if (paygInfo.enabled) {
-          const paygHex = { primary: "#2563eb", success: "#16a34a", danger: "#dc2626" }[paygInfo.button_color];
-          const paygStyle = paygHex ? ` style="background:${paygHex};color:#fff;border-color:${paygHex};"` : "";
-          paygRow = `<div class="list-row" id="payg-entry-row"${paygStyle}><div class="list-row-main"><div class="list-row-ic">${escHtml(paygInfo.emoji || "💳")}</div><div class="list-row-text"><span class="list-row-title">${escHtml(paygInfo.title || "پرداخت به‌ازای مصرف")}</span><span class="list-row-sub">بدون حجم و زمان ثابت؛ فقط مصرف واقعی از کیف پول کسر می‌شود</span></div></div><span class="list-row-chev">‹</span></div>`;
+          const paygTint = tintStyle(paygInfo.button_color);
+          const paygStyle = paygTint ? ` style="${paygTint}"` : "";
+          paygRow = `<div class="list-row${paygTint ? " tinted" : ""}" id="payg-entry-row"${paygStyle}><div class="list-row-main">${paygInfo.image_version
+            ? `<div class="cat-frame cat-frame-thumb"><img data-cat-img="payg-${paygInfo.image_version}" alt="" /></div>`
+            : `<div class="list-row-ic">${escHtml(paygInfo.emoji || "💳")}</div>`}<div class="list-row-text"><span class="list-row-title">${escHtml(paygInfo.title || "پرداخت به‌ازای مصرف")}</span><span class="list-row-sub">بدون حجم و زمان ثابت؛ فقط مصرف واقعی از کیف پول کسر می‌شود</span></div></div><span class="list-row-chev">‹</span></div>`;
         }
       } catch (e) {}
       try {
@@ -2714,7 +2721,7 @@ async function renderStore() {
       ${selected && selected.has_image ? `<div class="cat-frame cat-frame-hero"><img data-cat-img="${selected.id}" alt="${escHtml(title)}" /></div>` : ""}
       ${selected ? `<div class="eyebrow">${escHtml(title)}</div>${selectedDescription}` : ""}
       ${visibleCategories.map((c) => `
-        <div class="list-row" data-cat="${c.id}" style="${c.button_color === "primary" ? "background:#2563eb;color:#fff;border-color:#2563eb;" : c.button_color === "success" ? "background:#16a34a;color:#fff;border-color:#16a34a;" : c.button_color === "danger" ? "background:#dc2626;color:#fff;border-color:#dc2626;" : ""}">
+        <div class="list-row${BUTTON_TINTS[c.button_color] ? " tinted" : ""}" data-cat="${c.id}" style="${tintStyle(c.button_color)}">
           <div class="list-row-main">${c.has_image
             ? `<div class="cat-frame cat-frame-thumb"><img data-cat-img="${c.id}" alt="" loading="lazy" /></div>`
             : `<div class="list-row-ic">🏬</div>`}<div class="list-row-text">
@@ -6963,7 +6970,7 @@ async function renderAdminUsersList(body) {
     try {
       const res = await api("/api/admin/users/broadcast-expired", { method: "POST", body: JSON.stringify({ text }) });
       tg.HapticFeedback.notificationOccurred("success");
-      notify(`ارسال شد. موفق: ${res.success} از ${res.total}`);
+      notify(`در صف ارسال قرار گرفت (${res.total} کاربر). نتیجه در لاگ ادمین ثبت می‌شود.`);
       document.getElementById("broadcast-expired-text").value = "";
     } catch (e) { notify("⚠️ " + e.message); }
   };
@@ -6975,7 +6982,7 @@ async function renderAdminUsersList(body) {
     try {
       const res = await api("/api/admin/users/broadcast-all", { method: "POST", body: JSON.stringify({ text }) });
       tg.HapticFeedback.notificationOccurred("success");
-      notify(`ارسال شد. موفق: ${res.success} از ${res.total}`);
+      notify(`در صف ارسال قرار گرفت (${res.total} کاربر). نتیجه در لاگ ادمین ثبت می‌شود.`);
       document.getElementById("broadcast-all-text").value = "";
     } catch (e) { notify("⚠️ " + e.message); }
   };
