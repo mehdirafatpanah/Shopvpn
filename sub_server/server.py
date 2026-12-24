@@ -467,9 +467,10 @@ async def _dns_bundle(cc, ttl: float = _WUI_TTL) -> Optional[dict]:
         log.warning("dns bundle failed cc=%s: %s", cid, type(exc).__name__)
         if hit and now - hit[0] < STALE_MAX_AGE:
             return hit[1]
-        return {"servers": [], "ips": [], "max_ips": 0, "wg": [], "info": {}, "live": False}
-    for pos, item in enumerate(bundle["wg"], start=1):
-        item["index"] = pos
+        return {"servers": [], "ips": [], "max_ips": 0, "wg": [], "ovpn": [], "info": {}, "live": False}
+    for files in (bundle["wg"], bundle.setdefault("ovpn", [])):
+        for pos, item in enumerate(files, start=1):
+            item["index"] = pos
     if len(_dns_cache) > 2000:
         _dns_cache.clear()
     _dns_cache[key] = (now, bundle)
@@ -502,7 +503,8 @@ async def _dns_page(request: Request, cc, dns: dict, settings, brand: str, page_
     uris = list(await asyncio.to_thread(ds.ssh_uris_for_config, db, cc["id"], cc))
     uris.extend(await _linked_panel_uris(cc, {}, PAGE_UA, ttl))
     data = ds.build_page_data(cc, info, uris, settings, brand, page_url or str(request.url).split("?")[0],
-                              series, wg=wg, dns=dns, panels=await _page_panels(cc, request))
+                              series, wg=wg, dns=dns, panels=await _page_panels(cc, request),
+                              ovpn=_merge_files(await asyncio.to_thread(ds.ovpn_files_for_config, db, cc["id"], cc), dns["ovpn"]))
     data["live"] = bool(dns.get("live"))
     await _log(cc["id"], request, "page", 200, settings)
     return render_page(data, f"{brand} · اشتراک {ds.service_name(cc)}".strip(" ·"), settings)
@@ -511,7 +513,10 @@ async def _dns_page(request: Request, cc, dns: dict, settings, brand: str, page_
 async def _ovpn_files(cc) -> List[dict]:
     base = await asyncio.to_thread(ds.ovpn_files_for_config, db, cc["id"], cc)
     wui = await _wui_bundle(cc)
-    return _merge_files(base, wui["ovpn"]) if wui else base
+    if wui:
+        return _merge_files(base, wui["ovpn"])
+    dns = await _dns_bundle(cc)
+    return _merge_files(base, dns["ovpn"]) if dns else base
 
 
 async def _wui_page(request: Request, cc, wui: dict, settings, brand: str, page_url: str, ttl: float) -> Response:

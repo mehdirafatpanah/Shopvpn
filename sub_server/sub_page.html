@@ -60,7 +60,7 @@ header{display:flex;align-items:center;justify-content:space-between;padding:6px
 .cta:active{transform:scale(.98)}
 .cbtn{display:block;text-align:center;text-decoration:none;color:var(--ink);border:1px solid var(--ink);border-radius:16px;padding:14px;font-weight:800;font-size:16px;word-break:break-word}
 .cbtn:active{transform:scale(.98)}
-#cbtnsec{margin-bottom:20px}
+#cbtnsec{margin-bottom:20px;display:grid;gap:10px}
 .steps{display:flex;gap:6px;margin:14px 0;padding:0;list-style:none;counter-reset:s;font-size:12.5px;color:var(--mute)}
 .steps li{flex:1;counter-increment:s;border-top:2px solid var(--line);padding-top:6px}
 .steps li::before{content:counter(s,persian)" ";color:var(--ink);font-weight:800}
@@ -337,7 +337,7 @@ html:root[data-style="cyberpunk"]{--rc:8px;--bg:#06060d;--ink:#e6fbff;--mute:#7f
   <div id="apps"></div>
 </section>
 
-<section class="sec" id="cbtnsec" hidden><a class="cbtn" id="cbtn" href="#" target="_blank" rel="noopener noreferrer"></a></section>
+<section class="sec" id="cbtnsec" hidden></section>
 
 <footer id="foot" hidden><p id="ftext" hidden></p><a href="#" id="support" rel="noopener" hidden>پشتیبانی</a></footer>
 </div>
@@ -596,7 +596,13 @@ if(D.show.faq&&D.faq.length){
 }
 
 /* دکمه‌ی دلخواه ادمین */
-if(D.btn&&D.btn.u&&D.btn.t){$('#cbtn').textContent=D.btn.t;$('#cbtn').href=D.btn.u;$('#cbtnsec').hidden=false}
+function renderButtons(list){
+  const box=$('#cbtnsec');
+  const ok=(list||[]).filter(b=>b&&b.t&&/^(https?|tg|karing):\/\/\S+$/i.test(b.u||''));
+  box.innerHTML=ok.map(b=>`<a class="cbtn" href="${esc(b.u)}" target="_blank" rel="noopener noreferrer">${esc(b.t)}</a>`).join('');
+  box.hidden=!ok.length;
+}
+renderButtons(D.btns||[D.btn]);
 
 /* پایین صفحه */
 if(D.footer){$('#ftext').textContent=D.footer;$('#ftext').hidden=false}
@@ -621,7 +627,7 @@ if(previewMode){
     applyVisualStyle(b);
     const notes=$('#notes'); notes.innerHTML=b.notice?`<div class="note"><span>🔔</span><span>${esc(b.notice)}</span></div>`:'';
     if(b.main){
-      let pa=mainCfg.show===false?null:((mainCfg.apps||{})[mine]||null);
+      let pa=(mainCfg.apps||{})[mine]||null;
       String(b.main.raw||'').split('\n').forEach(ln=>{
         const f=ln.split('|').map(x=>x.trim());
         if(f.length>=5&&f[0].toLowerCase()===mine&&f[1]){pa={n:f[1],d:f[2],add:f[3]==='-'?'':f[3],dl:f[4]==='-'?'':f[4],fmt:pa&&pa.n===f[1]?pa.fmt:undefined}}
@@ -636,10 +642,7 @@ if(previewMode){
     $('#subqr').hidden=!show.qr;
     document.querySelectorAll('[data-q]').forEach(el=>el.hidden=!show.qr);
     if(show.qr) $('#subqr').onclick=()=>showQR(D.sub,'لینک اشتراک');
-    const cb=b.btn||{};
-    const cbOk=!!(cb.t&&/^(https?|tg):\/\/\S+$/i.test(cb.u||''));
-    $('#cbtnsec').hidden=!cbOk;
-    if(cbOk){$('#cbtn').textContent=cb.t;$('#cbtn').href=cb.u}
+    renderButtons(b.btns||[b.btn]);
     const support=b.support||'';
     $('#support').hidden=!support; if(support) $('#support').href=support;
     const footer=b.footer||'';
@@ -647,7 +650,7 @@ if(previewMode){
     $('#foot').hidden=!(support||footer);
   };
   window.addEventListener('message',ev=>{if(!ev.data||ev.data.type!=='shopvpn-sub-page-preview')return;applyPreview(ev.data.payload||{})});
-  applyPreview({brand:D.brand,logo:D.logo,notice:D.notice,btn:D.btn,support:D.support,footer:D.footer,theme:D.theme,show:D.show,style:D.style,accent:D.accent,secondary:D.secondary,cardStyle:D.cardStyle,density:D.density});
+  applyPreview({brand:D.brand,logo:D.logo,notice:D.notice,btn:D.btn,btns:D.btns,support:D.support,footer:D.footer,theme:D.theme,show:D.show,style:D.style,accent:D.accent,secondary:D.secondary,cardStyle:D.cardStyle,density:D.density});
 }
 </script>
 </body>
