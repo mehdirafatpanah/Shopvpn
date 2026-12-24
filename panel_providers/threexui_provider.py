@@ -428,6 +428,28 @@ class ThreeXUIProvider(BasePanelProvider):
         except (aiohttp.ClientError, asyncio.TimeoutError) as e:
             raise PanelError(f"خطا در اتصال به پنل (inbound {inbound_id}): {e or 'پاسخی از سرور در زمان مقرر دریافت نشد (timeout)'}") from e
 
+    async def sync_inbounds(self, username: str, wanted: list, remove: list = ()) -> bool:
+        """کلاینت موجود را به inbound های تازه‌ی محصول وصل و از حذف‌شده‌ها جدا می‌کند (UUID و لینک ثابت می‌مانند)."""
+        async with self._session() as session:
+            current = {int(i) for _, i in await self._find_client_all_inbounds(session, username)}
+            resolved = await self._resolve_inbound_ids(session, wanted) if wanted else []
+            changes = (("attach", [i for i in resolved if i not in current]),
+                       ("detach", [i for i in remove if i in current]))
+            changed = False
+            for action, ids in changes:
+                if not ids:
+                    continue
+                try:
+                    async with session.post(f"{self._base_url()}/panel/api/clients/{username}/{action}",
+                                            json={"inboundIds": ids}) as resp:
+                        data = await resp.json() if resp.status < 400 else {}
+                        if resp.status >= 400 or data.get("success") is False:
+                            raise PanelError(data.get("msg") or f"تغییر inbound کاربر ناموفق بود (کد {resp.status}).")
+                except (aiohttp.ClientError, asyncio.TimeoutError, ValueError) as e:
+                    raise PanelError(f"خطا در اتصال به پنل: {e or 'timeout'}") from e
+                changed = True
+            return changed
+
     supports_data_limit_sync = True
 
     async def set_data_limit_bytes(self, username: str, limit_bytes: int, reenable: bool = False) -> None:

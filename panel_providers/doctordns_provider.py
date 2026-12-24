@@ -20,6 +20,41 @@ STATUS_MAP = {
 }
 
 
+def _expiry_epoch(user: dict) -> int:
+    try:
+        return int(datetime.fromisoformat(str(user["expires_at"]).replace("Z", "+00:00")).timestamp())
+    except (KeyError, TypeError, ValueError):
+        return 0
+
+
+def ovpn_profiles(payload) -> list:
+    """پروفایل‌های OpenVPN را از پاسخ پنل، مستقل از چیدمان JSON، جمع می‌کند."""
+    found, seen = [], set()
+
+    def walk(node, meta, key=""):
+        if isinstance(node, dict):
+            merged = dict(meta)
+            for field in ("server", "note", "file", "filename", "name", "proto"):
+                if isinstance(node.get(field), (str, int)):
+                    merged[field] = str(node[field])
+            for k, v in node.items():
+                walk(v, merged, str(k))
+        elif isinstance(node, list):
+            for v in node:
+                walk(v, meta, key)
+        elif isinstance(node, str) and "<ca>" in node and "remote " in node and node not in seen:
+            seen.add(node)
+            proto = (meta.get("proto") or ("tcp" if "proto tcp" in node else "udp")).lower()
+            label = " · ".join(x for x in (meta.get("server", ""), meta.get("note", ""), proto.upper()) if x)
+            name = meta.get("file") or meta.get("filename") or ""
+            if not name.lower().endswith(".ovpn") or any(f["filename"] == name for f in found):
+                name = f"doctor-dns-{len(found) + 1}-{proto}.ovpn"
+            found.append({"remark": f"OpenVPN · {label}", "filename": name, "profile": node})
+
+    walk(payload, {})
+    return found
+
+
 def telegram_id_for(username: str) -> int:
     """شناسه‌ی عددی ثابت برای هر نام کاربری؛ بالاتر از محدوده‌ی آیدی واقعی تلگرام."""
     digest = hashlib.sha256(str(username).encode("utf-8")).digest()
@@ -111,6 +146,27 @@ class DoctorDNSProvider(BasePanelProvider):
             raise PanelError("لینک ورود از پنل دریافت نشد.")
         return data["url"]
 
+    async def get_ovpn_files(self, username: str) -> list:
+        """پروفایل‌های OpenVPN (Doctor DNS نسخه‌ی 0.11 به بعد)؛ پنل قدیمی یا خاموش = لیست خالی."""
+        path = f"/users/{telegram_id_for(username)}/ovpn"
+        try:
+            files = ovpn_profiles(await self._call("GET", path, "دریافت کانفیگ‌های OpenVPN"))
+        except PanelError:
+            files = []
+        if files:
+            return files
+        try:
+            created = await self._call("POST", path, "ساخت کانفیگ OpenVPN")
+            return ovpn_profiles(created) or ovpn_profiles(
+                await self._call("GET", path, "دریافت کانفیگ‌های OpenVPN"))
+        except PanelError:
+            return []
+
+    async def get_sub_info(self, username: str) -> dict:
+        user = await self._account(username)
+        return {"upload": 0, "download": int(user.get("used_bytes") or 0),
+                "total": int(user.get("quota_bytes") or 0), "expire": _expiry_epoch(user)}
+
     async def get_dns_bundle(self, username: str) -> dict:
         """آدرس‌های DNS/DoH/DoT، آی‌پی‌های ثبت‌شده، فایل‌های وایرگارد و مصرف برای صفحه‌ی ساب اختصاصی."""
         tg = telegram_id_for(username)
@@ -127,18 +183,14 @@ class DoctorDNSProvider(BasePanelProvider):
             label = " · ".join(x for x in (str(item.get("server") or ""), str(item.get("note") or "")) if x)
             files.append({"remark": label or "WireGuard", "filename": item.get("file") or "doctor-dns.conf",
                           "profile": item["config"]})
-        expire = 0
-        if user.get("expires_at"):
-            try:
-                expire = int(datetime.fromisoformat(user["expires_at"]).timestamp())
-            except ValueError:
-                expire = 0
+        expire = _expiry_epoch(user)
         return {
             "servers": servers,
             "ips": user.get("ips") or [],
             "max_ips": int(user.get("max_ips") or 0),
             "status": user.get("status") or "",
             "wg": files,
+            "ovpn": await self.get_ovpn_files(username),
             "info": {"upload": 0, "download": int(user.get("used_bytes") or 0),
                      "total": int(user.get("quota_bytes") or 0), "expire": expire},
         }
@@ -158,6 +210,7 @@ class DoctorDNSProvider(BasePanelProvider):
             await self._call("POST", f"/users/{telegram_id_for(username)}/wg", "ساخت کانفیگ وایرگارد")
         except PanelError:
             pass
+        await self.get_ovpn_files(username)
         return await self.get_user(username)
 
     async def delete_user(self, username: str) -> bool:
@@ -170,6 +223,8 @@ class DoctorDNSProvider(BasePanelProvider):
             "used_bytes": int(user.get("used_bytes") or 0),
             "data_limit_bytes": int(user.get("quota_bytes") or 0),
             "status": STATUS_MAP.get(user.get("status"), user.get("status") or ""),
+            "user_limit": int(user.get("max_ips") or 0),
+            "expires_at": _expiry_epoch(user) or None,
         }
 
     async def get_user(self, username: str) -> PanelUserResult:

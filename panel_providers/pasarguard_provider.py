@@ -18,6 +18,7 @@ import time
 import json
 import asyncio
 import aiohttp
+from urllib.parse import quote
 from datetime import datetime, timezone
 #‍​‌‌​​​‌‌​‌‌​​‌​‌​‌‌​‌‌​​​‌‌​​‌​‌​‌‌​‌‌‌​​‌‌​‌‌‌‌​‌‌‌​​‌​‍
 
@@ -128,35 +129,188 @@ class PasarguardProvider(BasePanelProvider):
             for field in _SECRET_FIELDS.get(proto, ["id"]):
                 settings.pop(field, None)
             settings.pop("id", None)
+            # PasarGuard v4+: VLESS flow belongs to core_config.inbound.settings.flow,
+            # not per-user proxy_settings. PasarGuard v6: Shadowsocks method belongs
+            # to the inbound settings.method and is no longer accepted per user.
+            if proto == "vless":
+                settings.pop("flow", None)
+            if proto == "shadowsocks":
+                settings.pop("method", None)
             cleaned[proto] = settings
         return cleaned
 
-    async def list_groups(self) -> list:
-        """دریافت گروه‌های قابل انتخاب از API پاسارگارد.
+    async def _resolve_user_path(self, session, token: str, username: str) -> str:
+        """Resolve ShopVPN's stable username to PasarGuard's numeric user ID.
 
-        پاسخ نسخه‌های مختلف ممکن است آرایه یا آبجکت حاوی groups باشد؛
-        خروجی نرمال‌شده همیشه شامل id و name است.
+        v5 makes ID-based routes the supported API. The simple users endpoint is
+        intentionally used first because it is also available to operator admins.
+        Older panels fall back to the username route; the future documented
+        /api/user/{id} form is probed only after /by-id returns 404.
         """
-        async with self._session() as session:
-            token = await self._get_token(session)
+        headers = {**self._auth(token), "accept": "application/json"}
+        encoded_name = quote(str(username), safe="")
+        list_error = None
+        for endpoint in ("/api/users/simple", "/api/users"):
             try:
                 async with session.get(
-                    f"{self._base_url()}/api/groups",
+                    f"{self._base_url()}{endpoint}",
+                    params={"search": str(username), "offset": 0, "limit": 100},
+                    headers=headers,
+                    timeout=aiohttp.ClientTimeout(total=20),
+                ) as resp:
+                    if resp.status in (404, 405):
+                        continue
+                    if resp.status >= 400:
+                        list_error = f"HTTP {resp.status}"
+                        continue
+                    payload = await resp.json()
+            except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
+                raise PanelError(f"خطا در جستجوی شناسه کاربر در PasarGuard: {exc}") from exc
+
+            items = payload
+            if isinstance(payload, dict):
+                items = payload.get("users") or payload.get("items") or payload.get("data") or []
+            if isinstance(items, list):
+                match = next(
+                    (item for item in items if isinstance(item, dict)
+                     and str(item.get("username") or "") == str(username)),
+                    None,
+                )
+                if match and match.get("id") is not None:
+                    user_id = quote(str(match["id"]), safe="")
+                    by_id = f"/api/user/by-id/{user_id}"
+                    # Confirm the route and distinguish a removed endpoint from a
+                    # genuinely missing user before choosing the documented future route.
+                    try:
+                        async with session.get(
+                            f"{self._base_url()}{by_id}", headers=headers,
+                            timeout=aiohttp.ClientTimeout(total=20),
+                        ) as probe:
+                            if probe.status < 400:
+                                return by_id
+                            if probe.status not in (404, 405):
+                                body = await probe.text()
+                                raise PanelError(
+                                    f"خطا در دریافت کاربر از PasarGuard (کد {probe.status}): {body[:300]}"
+                                )
+                    except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
+                        raise PanelError(f"خطا در اتصال به PasarGuard: {exc}") from exc
+                    future_path = f"/api/user/{user_id}"
+                    try:
+                        async with session.get(
+                            f"{self._base_url()}{future_path}", headers=headers,
+                            timeout=aiohttp.ClientTimeout(total=20),
+                        ) as probe:
+                            if probe.status < 400:
+                                return future_path
+                            if probe.status not in (404, 405):
+                                body = await probe.text()
+                                raise PanelError(
+                                    f"خطا در دریافت کاربر از PasarGuard (کد {probe.status}): {body[:300]}"
+                                )
+                    except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
+                        raise PanelError(f"خطا در اتصال به PasarGuard: {exc}") from exc
+                    # v3/v4 username route compatibility.
+                    return f"/api/user/{encoded_name}"
+
+        # Legacy panels may not expose /api/users/simple. Probe the old route and
+        # use it only when it still returns the requested user.
+        try:
+            async with session.get(
+                f"{self._base_url()}/api/user/{encoded_name}", headers=headers,
+                timeout=aiohttp.ClientTimeout(total=20),
+            ) as resp:
+                if resp.status == 404:
+                    raise PanelError(f"کاربری با نام «{username}» روی پنل پیدا نشد.")
+                if resp.status >= 400:
+                    body = await resp.text()
+                    detail = f" (فهرست کاربران: {list_error})" if list_error else ""
+                    raise PanelError(
+                        f"خطا در یافتن کاربر «{username}» در PasarGuard (کد {resp.status}){detail}: {body[:250]}"
+                    )
+                data = await resp.json()
+                user_id = data.get("id") if isinstance(data, dict) else None
+                if user_id is not None:
+                    by_id = f"/api/user/by-id/{quote(str(user_id), safe='')}"
+                    try:
+                        async with session.get(
+                            f"{self._base_url()}{by_id}", headers=headers,
+                            timeout=aiohttp.ClientTimeout(total=20),
+                        ) as probe:
+                            if probe.status < 400:
+                                return by_id
+                            if probe.status not in (404, 405):
+                                body = await probe.text()
+                                raise PanelError(
+                                    f"خطا در دریافت کاربر از PasarGuard (کد {probe.status}): {body[:300]}"
+                                )
+                        future_path = f"/api/user/{quote(str(user_id), safe='')}"
+                        async with session.get(
+                            f"{self._base_url()}{future_path}", headers=headers,
+                            timeout=aiohttp.ClientTimeout(total=20),
+                        ) as probe:
+                            if probe.status < 400:
+                                return future_path
+                            if probe.status not in (404, 405):
+                                body = await probe.text()
+                                raise PanelError(
+                                    f"خطا در دریافت کاربر از PasarGuard (کد {probe.status}): {body[:300]}"
+                                )
+                    except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
+                        raise PanelError(f"خطا در اتصال به PasarGuard: {exc}") from exc
+                return f"/api/user/{encoded_name}"
+        except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
+            raise PanelError(f"خطا در اتصال به PasarGuard: {exc}") from exc
+
+    async def _user_json(self, username: str, error_label: str) -> dict:
+        async with self._session() as session:
+            token = await self._get_token(session)
+            path = await self._resolve_user_path(session, token, username)
+            try:
+                async with session.get(
+                    f"{self._base_url()}{path}",
                     headers={**self._auth(token), "accept": "application/json"},
                     timeout=aiohttp.ClientTimeout(total=20),
                 ) as resp:
-                    if resp.status == 403:
-                        raise PanelPermissionError(
-                            "ادمینِ (یا API Key) متصل به پنل دسترسی «groups.read» ندارد (۴۰۳). "
-                            "در PasarGuard به بخش Admins بروید و برای این ادمین دسترسی مشاهده‌ی گروه‌ها را فعال کنید، "
-                            "یا با یک ادمین Sudo/کامل به پنل وصل شوید."
-                        )
+                    if resp.status == 404:
+                        raise PanelError(f"کاربری با نام «{username}» روی پنل پیدا نشد.")
                     if resp.status >= 400:
                         body = await resp.text()
-                        raise PanelError(f"خطا در دریافت گروه‌های PasarGuard (کد {resp.status}): {body[:300]}")
-                    payload = await resp.json()
-            except (aiohttp.ClientError, asyncio.TimeoutError) as e:
-                raise PanelError(f"خطا در اتصال برای دریافت گروه‌ها: {e}") from e
+                        raise PanelError(f"{error_label} (کد {resp.status}): {body[:300]}")
+                    return await resp.json()
+            except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
+                raise PanelError(f"خطا در اتصال به پنل: {exc or 'timeout'}") from exc
+
+    async def list_groups(self) -> list:
+        """Read group choices using the RBAC-safe endpoint when available."""
+        async with self._session() as session:
+            token = await self._get_token(session)
+            payload = None
+            last_error = None
+            for endpoint in ("/api/groups/simple", "/api/groups"):
+                try:
+                    async with session.get(
+                        f"{self._base_url()}{endpoint}",
+                        headers={**self._auth(token), "accept": "application/json"},
+                        timeout=aiohttp.ClientTimeout(total=20),
+                    ) as resp:
+                        if resp.status in (404, 405):
+                            continue
+                        if resp.status == 403:
+                            last_error = (
+                                "دسترسی مشاهده گروه‌ها وجود ندارد؛ برای این ادمین groups.read را فعال کن "
+                                "یا از ادمین دارای دسترسی مناسب استفاده کن."
+                            )
+                            continue
+                        if resp.status >= 400:
+                            body = await resp.text()
+                            raise PanelError(f"خطا در دریافت گروه‌های PasarGuard (کد {resp.status}): {body[:300]}")
+                        payload = await resp.json()
+                        break
+                except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
+                    raise PanelError(f"خطا در اتصال برای دریافت گروه‌ها: {exc}") from exc
+            if payload is None:
+                raise PanelError(last_error or "API فهرست گروه‌های PasarGuard در دسترس نیست.")
         if isinstance(payload, dict):
             items = payload.get("groups") or payload.get("items") or payload.get("data") or payload.get("results") or []
         else:
@@ -175,7 +329,7 @@ class PasarguardProvider(BasePanelProvider):
                 continue
             normalized.append({"id": gid, "name": str(name)})
         if not normalized:
-            raise PanelError("فهرست گروه‌ها خالی است یا ساختار پاسخ API شناخته نشد. دسترسی API و نسخه PasarGuard را بررسی کن.")
+            raise PanelError("فهرست گروه‌ها خالی است یا ساختار پاسخ API شناخته نشد.")
         return normalized
 
     async def fetch_template_from_user(self, sample_username: str) -> dict:
@@ -183,9 +337,10 @@ class PasarguardProvider(BasePanelProvider):
         (پاک‌شده از مقادیر حساس) را برای ذخیره به‌عنوان قالب برمی‌گرداند."""
         async with self._session() as session:
             token = await self._get_token(session)
+            user_path = await self._resolve_user_path(session, token, sample_username)
             try:
                 async with session.get(
-                    f"{self._base_url()}/api/user/{sample_username}",
+                    f"{self._base_url()}{user_path}",
                     headers={**self._auth(token), "accept": "application/json"},
                     timeout=aiohttp.ClientTimeout(total=20),
                 ) as resp:
@@ -218,9 +373,11 @@ class PasarguardProvider(BasePanelProvider):
         # ارسال می‌شود و خود پاسارگارد برای همه‌ی پروتکل‌ها شناسه/رمز تازه تولید می‌کند.
         proxy_settings = proxy_settings or {}
         start_on_first_use = bool(self.server["start_on_first_use"]) if "start_on_first_use" in self.server.keys() else bool(start_on_first_use)
+        proxy_settings = json.loads(proxy_settings) if isinstance(proxy_settings, str) else proxy_settings
+        proxy_settings = self._clean_proxy_settings(proxy_settings)
         payload = {
             "username": username,
-            "proxy_settings": json.loads(proxy_settings) if isinstance(proxy_settings, str) else proxy_settings,
+            "proxy_settings": proxy_settings,
             "group_ids": json.loads(group_ids) if isinstance(group_ids, str) else group_ids,
             "data_limit": int(volume_gb * (1024 ** 3)),  # 0 = نامحدود
             "expire": (int(time.time() + duration_days * 86400)) if duration_days and not start_on_first_use else 0,
@@ -258,9 +415,10 @@ class PasarguardProvider(BasePanelProvider):
     async def delete_user(self, username: str) -> bool:
         async with self._session() as session:
             token = await self._get_token(session)
+            user_path = await self._resolve_user_path(session, token, username)
             try:
                 async with session.delete(
-                    f"{self._base_url()}/api/user/{username}",
+                    f"{self._base_url()}{user_path}",
                     headers={**self._auth(token), "accept": "application/json"},
                     timeout=aiohttp.ClientTimeout(total=20),
                 ) as resp:
@@ -271,9 +429,10 @@ class PasarguardProvider(BasePanelProvider):
     async def get_user_usage(self, username: str) -> dict:
         async with self._session() as session:
             token = await self._get_token(session)
+            user_path = await self._resolve_user_path(session, token, username)
             try:
                 async with session.get(
-                    f"{self._base_url()}/api/user/{username}",
+                    f"{self._base_url()}{user_path}",
                     headers={**self._auth(token), "accept": "application/json"},
                     timeout=aiohttp.ClientTimeout(total=20),
                 ) as resp:
@@ -293,9 +452,10 @@ class PasarguardProvider(BasePanelProvider):
     async def get_user(self, username: str) -> PanelUserResult:
         async with self._session() as session:
             token = await self._get_token(session)
+            user_path = await self._resolve_user_path(session, token, username)
             try:
                 async with session.get(
-                    f"{self._base_url()}/api/user/{username}",
+                    f"{self._base_url()}{user_path}",
                     headers={**self._auth(token), "accept": "application/json"},
                     timeout=aiohttp.ClientTimeout(total=20),
                 ) as resp:
@@ -316,7 +476,7 @@ class PasarguardProvider(BasePanelProvider):
 
     async def get_fingerprints(self, username: str) -> list:
         """توکن اشتراک و کلیدهای پروتکل (id/password/uuid داخل proxies) کاربر."""
-        data = await self._get_json(f"/api/user/{username}", "خواندن اثر انگشت کاربر")
+        data = await self._user_json(username, "خطا در خواندن اثر انگشت کاربر")
         values = []
         _collect_secret_fields(data.get("proxies"), values)
         token = subscription_token(data.get("subscription_url") or "")
@@ -331,10 +491,11 @@ class PasarguardProvider(BasePanelProvider):
         می‌نامند)."""
         async with self._session() as session:
             token = await self._get_token(session)
+            user_path = await self._resolve_user_path(session, token, username)
             headers = {**self._auth(token), "accept": "application/json"}
             try:
                 async with session.post(
-                    f"{self._base_url()}/api/user/{username}/revoke_sub", headers=headers,
+                    f"{self._base_url()}{user_path}/revoke_sub", headers=headers,
                     timeout=aiohttp.ClientTimeout(total=20),
                 ) as resp:
                     if resp.status == 404:
@@ -385,7 +546,7 @@ class PasarguardProvider(BasePanelProvider):
     async def is_client_online(self, username: str) -> bool:
         """پاسارگارد endpoint لحظه‌ای آنلاین ندارد؛ کاربر وقتی آنلاین حساب می‌شود که
         online_at او در ۲ دقیقه‌ی اخیر (همان پنجره‌ی خود پنل) باشد."""
-        data = await self._get_json(f"/api/user/{username}", "خطا در دریافت اطلاعات کاربر")
+        data = await self._user_json(username, "خطا در دریافت اطلاعات کاربر")
         raw = data.get("online_at")
         if not raw:
             return False
@@ -439,11 +600,12 @@ class PasarguardProvider(BasePanelProvider):
     async def set_enabled(self, username: str, enabled: bool) -> None:
         async with self._session() as session:
             token = await self._get_token(session)
+            user_path = await self._resolve_user_path(session, token, username)
             headers = {**self._auth(token), "accept": "application/json", "Content-Type": "application/json"}
             payload = {"status": "active" if enabled else "disabled"}
             try:
                 async with session.put(
-                    f"{self._base_url()}/api/user/{username}", json=payload, headers=headers,
+                    f"{self._base_url()}{user_path}", json=payload, headers=headers,
                     timeout=aiohttp.ClientTimeout(total=20),
                 ) as resp:
                     if resp.status == 404:
@@ -465,9 +627,10 @@ class PasarguardProvider(BasePanelProvider):
             return False
         async with self._session() as session:
             token = await self._get_token(session)
+            user_path = await self._resolve_user_path(session, token, username)
             headers = {**self._auth(token), "accept": "application/json", "Content-Type": "application/json"}
             try:
-                async with session.get(f"{self._base_url()}/api/user/{username}", headers=headers,
+                async with session.get(f"{self._base_url()}{user_path}", headers=headers,
                                        timeout=aiohttp.ClientTimeout(total=20)) as resp:
                     if resp.status == 404:
                         raise PanelError(f"کاربری با نام «{username}» روی پنل پیدا نشد.")
@@ -477,7 +640,7 @@ class PasarguardProvider(BasePanelProvider):
                 have = sorted(int(g) for g in (current.get("group_ids") or []))
                 if have == target:
                     return False
-                async with session.put(f"{self._base_url()}/api/user/{username}", json={"group_ids": target},
+                async with session.put(f"{self._base_url()}{user_path}", json={"group_ids": target},
                                        headers=headers, timeout=aiohttp.ClientTimeout(total=20)) as resp:
                     if resp.status >= 400:
                         text = await resp.text()
@@ -493,10 +656,11 @@ class PasarguardProvider(BasePanelProvider):
         PasarGuard وقتی سقف بالاتر از مصرف شود، وضعیت limited را خودش به active برمی‌گرداند."""
         async with self._session() as session:
             token = await self._get_token(session)
+            user_path = await self._resolve_user_path(session, token, username)
             headers = {**self._auth(token), "accept": "application/json", "Content-Type": "application/json"}
             try:
                 async with session.put(
-                    f"{self._base_url()}/api/user/{username}", json={"data_limit": int(limit_bytes)}, headers=headers,
+                    f"{self._base_url()}{user_path}", json={"data_limit": int(limit_bytes)}, headers=headers,
                     timeout=aiohttp.ClientTimeout(total=20),
                 ) as resp:
                     if resp.status == 404:
@@ -507,11 +671,11 @@ class PasarguardProvider(BasePanelProvider):
             except (aiohttp.ClientError, asyncio.TimeoutError) as e:
                 raise PanelError(f"خطا در اتصال به پنل: {e or 'پاسخی از سرور در زمان مقرر دریافت نشد (timeout)'}") from e
 
-    async def _reset_usage_strict(self, session, headers, username: str):
+    async def _reset_usage_strict(self, session, headers, user_path: str):
         """ریست مصرف کاربر؛ برخلاف قبل، خطای پنل نادیده گرفته نمی‌شود."""
         try:
             async with session.post(
-                f"{self._base_url()}/api/user/{username}/reset", headers=headers,
+                f"{self._base_url()}{user_path}/reset", headers=headers,
                 timeout=aiohttp.ClientTimeout(total=20),
             ) as resp:
                 if resp.status >= 400:
@@ -520,7 +684,7 @@ class PasarguardProvider(BasePanelProvider):
         except (aiohttp.ClientError, asyncio.TimeoutError) as e:
             raise PanelError(f"خطا در اتصال به پنل: {e or 'پاسخی از سرور در زمان مقرر دریافت نشد (timeout)'}") from e
 
-    async def _ensure_reset_applied(self, session, headers, username: str, payload: dict, data: dict,
+    async def _ensure_reset_applied(self, session, headers, user_path: str, username: str, payload: dict, data: dict,
                                     used_before: int = 0) -> dict:
         """بعد از تمدید کامل: مطمئن می‌شود ریست مصرف واقعاً روی پنل اعمال شده و کاربر فعال است.
         اگر مصرف پایین نیامده باشد (حتی وقتی هنوز کمتر از سقف است)، ریست و PUT تکرار می‌شود؛
@@ -533,7 +697,7 @@ class PasarguardProvider(BasePanelProvider):
         for attempt in range(attempts):
             try:
                 async with session.get(
-                    f"{self._base_url()}/api/user/{username}", headers=headers,
+                    f"{self._base_url()}{user_path}", headers=headers,
                     timeout=aiohttp.ClientTimeout(total=20),
                 ) as resp:
                     if resp.status >= 400:
@@ -553,10 +717,10 @@ class PasarguardProvider(BasePanelProvider):
             if attempt == attempts - 1:
                 break
             if usage_bad or not_reset:
-                await self._reset_usage_strict(session, headers, username)
+                await self._reset_usage_strict(session, headers, user_path)
             try:
                 async with session.put(
-                    f"{self._base_url()}/api/user/{username}", json=fix, headers=headers,
+                    f"{self._base_url()}{user_path}", json=fix, headers=headers,
                     timeout=aiohttp.ClientTimeout(total=20),
                 ) as resp:
                     if resp.status >= 400:
@@ -577,10 +741,11 @@ class PasarguardProvider(BasePanelProvider):
                            user_limit: int = None) -> PanelUserResult:
         async with self._session() as session:
             token = await self._get_token(session)
+            user_path = await self._resolve_user_path(session, token, username)
             headers = {**self._auth(token), "accept": "application/json", "Content-Type": "application/json"}
             try:
                 async with session.get(
-                    f"{self._base_url()}/api/user/{username}", headers=headers,
+                    f"{self._base_url()}{user_path}", headers=headers,
                     timeout=aiohttp.ClientTimeout(total=20),
                 ) as resp:
                     if resp.status == 404:
@@ -626,10 +791,10 @@ class PasarguardProvider(BasePanelProvider):
             # بعدی (که قبلاً خطایش هم نادیده گرفته می‌شد) سرویس را برنمی‌گرداند.
             # سقف جدید از قبل (روی داده‌ی current) محاسبه شده، پس ریستِ زودتر روی محاسبه اثری ندارد.
             if reset_usage:
-                await self._reset_usage_strict(session, headers, username)
+                await self._reset_usage_strict(session, headers, user_path)
             try:
                 async with session.put(
-                    f"{self._base_url()}/api/user/{username}", json=payload, headers=headers,
+                    f"{self._base_url()}{user_path}", json=payload, headers=headers,
                     timeout=aiohttp.ClientTimeout(total=20),
                 ) as resp:
                     if resp.status >= 400:
@@ -642,7 +807,7 @@ class PasarguardProvider(BasePanelProvider):
             if reset_usage:
                 # تایید نهایی: مصرف واقعاً صفر شده و کاربر فعال است؛ وگرنه یک بار دیگر ریست و فعال‌سازی.
                 data = await self._ensure_reset_applied(
-                    session, headers, username, payload, data,
+                    session, headers, user_path, username, payload, data,
                     used_before=int(current.get("used_traffic") or 0),
                 )
 

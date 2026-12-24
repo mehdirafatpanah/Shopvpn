@@ -154,15 +154,45 @@ class WUIProvider(BasePanelProvider):
         link = data.get("link") if isinstance(data, dict) else ""
         if not isinstance(link, str) or not link.strip():
             raise PanelError("لینک اشتراک از W-UI دریافت نشد؛ سرویس Subscription را در پنل فعال کن.")
+        return self._absolute_subscription_link(link)
+
+    def _absolute_subscription_link(self, link: str) -> str:
+        """اعتبارسنجی و کامل‌کردن لینک اصلی یا لینک اختصاصی کاربر از W-UI."""
+        if not isinstance(link, str) or not link.strip():
+            raise PanelError("W-UI لینک اشتراک معتبری برنگرداند.")
         link = link.strip()
-        # بعضی نسخه‌های W-UI لینک نسبی (مثلاً /sub/TOKEN) برمی‌گردانند؛
-        # ذخیره‌ی همان مقدار باعث می‌شود سرویس ساب هنگام GET با URL نامعتبر مواجه شود.
         if link.startswith(("/", "?")):
             link = urljoin(self._base().rstrip("/") + "/", link)
         parts = urlsplit(link)
         if parts.scheme not in ("http", "https") or not parts.netloc:
             raise PanelError("W-UI لینک اشتراک معتبری برنگرداند (آدرس باید http/https کامل باشد).")
         return link
+
+    async def _user_subscriptions(self, session, client_id) -> list:
+        """لینک مستقل هر کاربر در پلن چندکاربره‌ی W-UI؛ هر لینک فقط فایل‌های همان کاربر را دارد."""
+        data = await self._api(
+            session, "GET", f"clients/{client_id}/subscription/users", "دریافت لینک‌های اختصاصی کاربران"
+        )
+        users = data.get("users") if isinstance(data, dict) else None
+        if not isinstance(users, list):
+            raise PanelError("پاسخ لینک‌های اختصاصی کاربران از W-UI نامعتبر است.")
+        result = []
+        seen = set()
+        for item in users:
+            if not isinstance(item, dict):
+                continue
+            link = self._absolute_subscription_link(item.get("link") or "")
+            number = int(item.get("user") or len(result) + 1)
+            if link in seen:
+                continue
+            seen.add(link)
+            result.append({
+                "user": number,
+                "device": str(item.get("device") or ""),
+                "subscription_url": link,
+            })
+        result.sort(key=lambda item: item["user"])
+        return result
 
     @staticmethod
     def _account_interfaces(client: dict) -> list:
@@ -237,13 +267,19 @@ class WUIProvider(BasePanelProvider):
                 raise
             try:
                 link = await self._link(session, created["id"])
+                # تعداد کاربران را از API خود W-UI می‌گیریم؛ deviceLimit سقف اتصال
+                # هم‌زمان است و لزوماً با تعداد userهای دارای لینک مستقل برابر نیست.
+                user_links = await self._user_subscriptions(session, created["id"])
             except PanelError:
                 try:
                     await self._api(session, "DELETE", f"clients/{created['id']}", "پاکسازی")
                 except PanelError:
                     pass
                 raise
-        return PanelUserResult(username=username, subscription_url=link, raw=created)
+        result_raw = dict(created)
+        if user_links:
+            result_raw["user_subscriptions"] = user_links
+        return PanelUserResult(username=username, subscription_url=link, raw=result_raw)
 
     async def delete_user(self, username: str) -> bool:
         async with self._session() as session:
@@ -267,6 +303,8 @@ class WUIProvider(BasePanelProvider):
         async with self._session() as session:
             client = await self._find(session, username)
             link = await self._link(session, client["id"])
+            client = dict(client)
+            client["user_subscriptions"] = await self._user_subscriptions(session, client["id"])
         return PanelUserResult(username=username, subscription_url=link, raw=client)
 
     supports_data_limit_sync = True
