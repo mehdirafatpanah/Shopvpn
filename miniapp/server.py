@@ -112,7 +112,7 @@ from panel_providers import (
 )
 from reseller_auto_provision import provision_auto_config, provision_test_config, is_volume_credit_bot, ProvisionError
 from test_config_provision import provision_test_plan, format_plan_amount, ProvisionError as TestPlanProvisionError
-from direct_panel_provision import provision_direct, ProvisionError as DirectProvisionError
+from direct_panel_provision import delivery_links, provision_direct, ProvisionError as DirectProvisionError
 from renewal_engine import execute_renewal, RenewalError
 import renewal_rules
 from user_limit import price_for_users as _ul_price_for_users, renewal_users as _ul_renewal_users
@@ -1516,7 +1516,9 @@ async def api_create_custom_config(body: CustomConfigPurchase, auth=Depends(requ
                 if not db.panel_has_capacity(server["id"], 1):
                     raise RuntimeError("ظرفیت پنل در همین لحظه تکمیل شد.")
                 provider = get_provider(server)
-                result = await provider.create_user(username, body.volume_gb, settings["duration_days"])
+                from reseller_auto_provision import reseller_volume_charge
+                with reseller_volume_charge(db, body.volume_gb, f"کانفیگ شخصی «{username}» (مینی‌اپ)"):
+                    result = await provider.create_user(username, body.volume_gb, settings["duration_days"])
             except Exception as e:
                 # reject_order خودش order["wallet_used"] را برمی‌گرداند؛ برگرداندن
                 # دستی اضافه‌ی قبلی حذف شد چون باعث بازگشت دوبرابری اعتبار می‌شد.
@@ -1579,6 +1581,21 @@ def api_payg_info(auth=Depends(get_verified_user)):
     except Exception:
         logging.getLogger("miniapp.payg").exception("خواندن اطلاعات PayG برای کاربر %s ناموفق بود", tg_id)
         return {"enabled": False}
+
+
+@app.get("/api/payg/image")
+async def api_payg_image(auth=Depends(get_verified_user)):
+    """تصویری که مدیر برای پرداخت به‌ازای مصرف ثبت کرده (برای کارت فروشگاه)."""
+    _, db, tenant = auth
+    if not _payg_available(tenant):
+        raise HTTPException(status_code=404, detail=tr("برای این دسته‌بندی عکسی ثبت نشده است."))
+    import payg
+    file_id = await asyncio.to_thread(db.get_setting, payg.PAYG_DELIVERY_PHOTO_KEY, "")
+    result = await _tg_fetch_file(tenant.bot_token, file_id) if file_id else None
+    if not result:
+        raise HTTPException(status_code=404, detail=tr("برای این دسته‌بندی عکسی ثبت نشده است."))
+    content, content_type = result
+    return Response(content=content, media_type=content_type, headers={"Cache-Control": "private, max-age=3600"})
 
 
 @app.post("/api/payg/provision")
@@ -2807,7 +2824,7 @@ async def api_create_order(body: OrderCreate, request: Request, auth=Depends(req
                 db.approve_order_auto(order_id)
                 await report_order_completed(tenant, db, order_id, "wallet")
                 db.reward_referrer_if_first_purchase(tg_id, order["final_price"] or total_price)
-                links = [dedicated_sub.dedicated_link_for_upstream(db, r["subscription_url"]) for r in prov_results]
+                links = [dedicated_sub.dedicated_link_for_upstream(db, link) for link in delivery_links(prov_results)]
                 return {
                     "status": "approved", "order_id": order_id,
                     "link": links[0], "links": links,
@@ -3176,7 +3193,7 @@ async def api_abangateway_webhook(request: Request, tenant: Tenant = Depends(get
         except Exception:
             pass
         asyncio.create_task(deliver_config_to_user_web(
-            order["user_id"], product["name"], [r["subscription_url"] for r in prov_results],
+            order["user_id"], product["name"], delivery_links(prov_results),
             final_price=order["final_price"], order_id=order_id, db=db, bot_token=tenant.bot_token,
         ))
         return {"status": "ok"}
@@ -3454,7 +3471,7 @@ async def api_blupal_webhook(request: Request, tenant: Tenant = Depends(get_tena
         except Exception:
             pass
         asyncio.create_task(deliver_config_to_user_web(
-            order["user_id"], product["name"], [r["subscription_url"] for r in prov_results],
+            order["user_id"], product["name"], delivery_links(prov_results),
             final_price=order["final_price"], order_id=order_id, db=db, bot_token=tenant.bot_token,
         ))
         return {"status": "ok"}
@@ -4409,7 +4426,7 @@ async def _complete_generic_gateway_payment(db: Database, tenant: "Tenant", invo
         db.reward_referrer_if_first_purchase(order["user_id"], order["final_price"] or product["price"])
         await _notify(order["user_id"], f"✅ پرداخت تایید شد!\n📦 محصول: {product['name']}")
         asyncio.create_task(deliver_config_to_user_web(
-            order["user_id"], product["name"], [r["subscription_url"] for r in prov_results],
+            order["user_id"], product["name"], delivery_links(prov_results),
             final_price=order["final_price"], order_id=order_id, db=db, bot_token=tenant.bot_token,
         ))
         return
@@ -4923,7 +4940,7 @@ async def api_plisio_webhook(request: Request, tenant: Tenant = Depends(get_tena
                 except Exception:
                     pass
                 asyncio.create_task(deliver_config_to_user_web(
-                    order["user_id"], product["name"], [r["subscription_url"] for r in prov_results],
+                    order["user_id"], product["name"], delivery_links(prov_results),
                     final_price=order["final_price"], order_id=order_id, db=db, bot_token=tenant.bot_token,
                 ))
                 return {"status": "ok"}
@@ -6506,6 +6523,8 @@ async def api_admin_edit_product(product_id: int, body: ProductUpdate, auth=Depe
             admin_id, "product_server_edit",
             f"محصول «{old_product['name']}» (#{product_id}) | سرور/اینباند تغییر کرد به سرور #{provision_server_id}",
         )
+    import product_sync
+    product_sync.schedule_sync(db, product_id, admin_id)
     return {"status": "ok"}
 
 
@@ -8578,25 +8597,19 @@ async def api_admin_broadcast_expired(body: BroadcastExpiredSend, tenant: Tenant
     if not text:
         raise HTTPException(status_code=400, detail=tr("متن پیام خالی است."))
     user_ids = db.get_expired_user_ids()
-    success, failed = 0, 0
-    async with aiohttp.ClientSession() as session:
-        for uid in user_ids:
-            try:
-                async with session.post(
-                    f"https://api.telegram.org/bot{tenant.bot_token}/sendMessage",
-                    json={"chat_id": uid, "text": text},
-                ) as resp:
-                    if resp.status == 200:
-                        success += 1
-                    else:
-                        failed += 1
-            except Exception:
-                failed += 1
-    db.log_admin_action(
-        admin_id, "broadcast_expired",
-        f"پیام گروهی به {len(user_ids)} کاربر منقضی‌شده ارسال شد | موفق: {success} | ناموفق: {failed} (مینی‌اپ)",
-    )
-    return {"status": "ok", "total": len(user_ids), "success": success, "failed": failed}
+    import bulk_sender
+    token = tenant.bot_token
+
+    async def job():
+        success, failed = await bulk_sender.broadcast(
+            token, user_ids, lambda uid: _tg_notify(token, uid, text), concurrency=8)
+        db.log_admin_action(
+            admin_id, "broadcast_expired",
+            f"پیام گروهی به {len(user_ids)} کاربر منقضی‌شده ارسال شد | موفق: {success} | ناموفق: {failed} (مینی‌اپ)",
+        )
+
+    bulk_sender.start(job())
+    return {"status": "ok", "total": len(user_ids), "queued": True}
 
 
 class BroadcastAllSend(BaseModel):
@@ -8607,8 +8620,7 @@ class BroadcastAllSend(BaseModel):
 async def api_admin_broadcast_all(body: BroadcastAllSend, tenant: Tenant = Depends(get_tenant), auth=Depends(require_full_admin)):
     """پیام همگانی واقعی: برخلاف broadcast-expired که فقط کاربران منقضی‌شده را
     هدف می‌گیرد، این یکی معادل «پیام همگانی» پنل وب است و به همه‌ی کاربران بات
-    (چه فعال چه منقضی) ارسال می‌شود. با Semaphore هم‌زمان (نه صف کند تک‌به‌تک)
-    ارسال می‌کند تا برای بات‌های پرکاربر هم در زمان معقول تمام شود."""
+    (چه فعال چه منقضی) ارسال در صف پس‌زمینه انجام و نتیجه در لاگ ادمین ثبت می‌شود."""
     admin_id, db, _ = auth
     text = (body.text or "").strip()
     if not text:
@@ -8616,25 +8628,19 @@ async def api_admin_broadcast_all(body: BroadcastAllSend, tenant: Tenant = Depen
     if len(text) > 4000:
         raise HTTPException(status_code=400, detail=tr("متن پیام بیش از حد طولانی است."))
     user_ids = db.get_all_user_ids()
-    sem = asyncio.Semaphore(20)
-    counters = {"success": 0, "failed": 0}
-    async with aiohttp.ClientSession() as session:
-        async def _send(uid):
-            async with sem:
-                try:
-                    async with session.post(
-                        f"https://api.telegram.org/bot{tenant.bot_token}/sendMessage",
-                        json={"chat_id": uid, "text": text},
-                    ) as resp:
-                        counters["success" if resp.status == 200 else "failed"] += 1
-                except Exception:
-                    counters["failed"] += 1
-        await asyncio.gather(*[_send(uid) for uid in user_ids])
-    db.log_admin_action(
-        admin_id, "broadcast",
-        f"پیام همگانی به {len(user_ids)} کاربر ارسال شد | موفق: {counters['success']} | ناموفق: {counters['failed']} (مینی‌اپ)",
-    )
-    return {"status": "ok", "total": len(user_ids), "success": counters["success"], "failed": counters["failed"]}
+    import bulk_sender
+    token = tenant.bot_token
+
+    async def job():
+        success, failed = await bulk_sender.broadcast(
+            token, user_ids, lambda uid: _tg_notify(token, uid, text), concurrency=8)
+        db.log_admin_action(
+            admin_id, "broadcast",
+            f"پیام همگانی به {len(user_ids)} کاربر ارسال شد | موفق: {success} | ناموفق: {failed} (مینی‌اپ)",
+        )
+
+    bulk_sender.start(job())
+    return {"status": "ok", "total": len(user_ids), "queued": True}
 
 
 # ---------------------------------------------------------------------------
