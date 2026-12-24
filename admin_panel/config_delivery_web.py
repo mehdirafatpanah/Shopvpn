@@ -166,6 +166,16 @@ async def deliver_config_to_user_web(
             except Exception:
                 pass
 
+    for owner_link in await asyncio.to_thread(delivery_extras.owner_links_for_files, db, order_id, links):
+        try:
+            files = await delivery_extras.collect_vpn_files(db, owner_link)
+            if files:
+                await tg_send(bot_token, user_tg_id, "📎 فایل‌های اتصال این سرویس (WireGuard / OpenVPN):")
+                for f in files:
+                    await tg_send_doc(bot_token, user_tg_id, f["content"], f["filename"], f["label"][:200])
+        except Exception:
+            pass
+
     if final_price is not None:
         await tg_send(bot_token, user_tg_id, build_summary_text(final_price, total))
 

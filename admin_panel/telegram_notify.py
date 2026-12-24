@@ -9,6 +9,8 @@ import logging
 
 import aiohttp
 
+import bulk_sender
+
 logger = logging.getLogger("admin_panel.telegram_notify")
 
 
@@ -62,7 +64,11 @@ async def send_message(bot_token: str, chat_id: int, text: str, parse_mode: str 
             async with session.post(
                 url, json=payload, timeout=aiohttp.ClientTimeout(total=10)
             ) as resp:
+                if resp.status == 429:
+                    bulk_sender.check_429(resp.status, await resp.json())
                 return resp.status == 200
+    except bulk_sender.RateLimited:
+        raise
     except Exception:
         logger.exception("ارسال پیام تلگرام به %s ناموفق بود", chat_id)
         return False
@@ -94,7 +100,11 @@ async def send_photo(
             form.add_field("reply_markup", json.dumps(reply_markup, ensure_ascii=False))
         async with aiohttp.ClientSession() as session:
             async with session.post(url, data=form, timeout=aiohttp.ClientTimeout(total=20)) as resp:
+                if resp.status == 429:
+                    bulk_sender.check_429(resp.status, await resp.json())
                 return resp.status == 200
+    except bulk_sender.RateLimited:
+        raise
     except Exception:
         logger.exception("ارسال عکس تلگرام به %s ناموفق بود", chat_id)
         return False
@@ -156,7 +166,11 @@ async def send_voice(
         form.add_field("voice", voice_bytes, filename=filename, content_type="audio/ogg")
         async with aiohttp.ClientSession() as session:
             async with session.post(url, data=form, timeout=aiohttp.ClientTimeout(total=60)) as resp:
+                if resp.status == 429:
+                    bulk_sender.check_429(resp.status, await resp.json())
                 return resp.status == 200
+    except bulk_sender.RateLimited:
+        raise
     except Exception:
         logger.exception("ارسال ویس تلگرام به %s ناموفق بود", chat_id)
         return False

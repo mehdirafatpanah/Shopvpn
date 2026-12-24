@@ -90,7 +90,7 @@ import report_router
 from reseller_auto_provision import provision_auto_config, is_volume_credit_bot, ProvisionError
 from service_refund import quote_service_refund, refund_quote_text, grant_service_refund_credit, refund_result_text
 from service_alerts import send_service_alert_sync
-from direct_panel_provision import provision_direct, ProvisionError as DirectProvisionError
+from direct_panel_provision import delivery_links, provision_direct, ProvisionError as DirectProvisionError
 from stock_alerts import check_and_notify_low_stock
 import ai_support
 from db.tickets import PRIORITIES as TICKET_PRIORITIES, normalize_priority as ticket_priority, norm_search, search_tokens
@@ -3365,11 +3365,13 @@ async def _approve_order_core(order_id: int, admin):
 
         try:
             provider = get_provider(server)
-            result = await provider.create_user(
-                username=order["custom_username"],
-                volume_gb=order["custom_volume_gb"],
-                duration_days=(await asyncio.to_thread(db.get_custom_config_settings))["duration_days"],
-            )
+            from reseller_auto_provision import reseller_volume_charge
+            with reseller_volume_charge(db, order["custom_volume_gb"], f"کانفیگ شخصی - سفارش #{order_id}"):
+                result = await provider.create_user(
+                    username=order["custom_username"],
+                    volume_gb=order["custom_volume_gb"],
+                    duration_days=(await asyncio.to_thread(db.get_custom_config_settings))["duration_days"],
+                )
         except PanelUsernameTakenError:
             await asyncio.to_thread(db.release_order_claim, order_id)
             raise HTTPException(400, tr("این نام کاربری روی پنل تکراری است؛ از کاربر بخواه نام دیگری انتخاب کند."))
@@ -3408,7 +3410,7 @@ async def _approve_order_core(order_id: int, admin):
             if product["provision_server_id"] or product["provision_ssh_node_id"]:
                 results = await provision_direct(db, product, quantity, user_id=order["user_id"], order_id=order_id)
             else:
-                results = await provision_auto_config(db, product, quantity)
+                results = await provision_auto_config(db, product, quantity, user_id=order["user_id"], order_id=order_id)
         except (ProvisionError, DirectProvisionError) as e:
             await asyncio.to_thread(db.release_order_claim, order_id)
             raise HTTPException(400, str(e))
@@ -3418,7 +3420,7 @@ async def _approve_order_core(order_id: int, admin):
             f"سفارش #{order_id} (خودکار) | کاربر {order['user_id']} | محصول «{product['name']}» (پنل وب - {admin['username']})",
             "order", order_id,
         ))
-        links = [r["subscription_url"] for r in results]
+        links = delivery_links(results)
         await notify_user(order["user_id"], "✅ خرید شما تایید شد!")
         asyncio.create_task(deliver_config_to_user_web(
             order["user_id"], product["name"], links,
@@ -3758,11 +3760,10 @@ async def api_user_group_action(group_id: int, body: UserGroupActionBody, admin=
         message = (body.message or "").strip()
         if not message or len(message) > 4000:
             raise HTTPException(400, tr("متن پیام باید بین ۱ تا ۴۰۰۰ کاراکتر باشد."))
-        for uid in ids:
-            if await tg_send(_bot_token(), uid, f"📩 پیام از پشتیبانی:\n\n{message}"):
-                succeeded += 1
-            else:
-                failed += 1
+        import bulk_sender
+        token = _bot_token()
+        succeeded, failed = await bulk_sender.broadcast(
+            token, ids, lambda uid: tg_send(token, uid, f"📩 پیام از پشتیبانی:\n\n{message}"), queued=False)
         db.log_admin_action(admin["id"], "user_group_message", f"پیام گروهی به {succeeded} نفر از گروه «{group['name']}» ارسال شد؛ ناموفق: {failed}", "user_group", group_id)
     else:
         raise HTTPException(400, tr("عملیات گروهی نامعتبر است."))
@@ -4471,7 +4472,7 @@ async def api_user_assign_product(tg_id: int, body: UserAssignProductBody, admin
     try:
         if kind == "panel":
             results = await provision_direct(db, product, quantity, user_id=tg_id, order_id=order_id)
-            links = [r["subscription_url"] for r in results]
+            links = delivery_links(results)
             await asyncio.to_thread(db.finish_admin_grant_order, order_id)
         else:
             rows = await asyncio.to_thread(db.take_unused_configs, product["id"], tg_id, quantity)
@@ -4648,8 +4649,11 @@ async def _admin_adjust_custom_config(custom_config_id: int, body: AdminSvcAdjus
             if days >= max_reduce:
                 raise HTTPException(400, tr(f"حداکثر کاهش مجاز کمتر از {max(max_reduce, 0):.1f} روز است (زمان باقیمانده)."))
     try:
-        await provider.update_user(cc["username"], add_volume_gb=sign * vol, add_days=sign * days,
-                                   reset_usage=False, preserve_remaining=False)
+        from contextlib import nullcontext
+        from reseller_auto_provision import reseller_volume_charge
+        with reseller_volume_charge(db, sign * vol, f"افزودن حجم به «{cc['username']}»") if (sign * vol) > 0 else nullcontext():
+            await provider.update_user(cc["username"], add_volume_gb=sign * vol, add_days=sign * days,
+                                       reset_usage=False, preserve_remaining=False)
     except PanelError as e:
         raise HTTPException(502, tr(f"ناموفق بود: {e}"))
     if sign > 0:
@@ -6932,6 +6936,8 @@ async def api_edit_product(product_id: int, body: ProductEditBody, admin=Depends
         db.set_product_renew_rules(product_id, body.renew_rules)
 
     db.log_admin_action(admin["id"], "product_edit", f"#{product_id} (پنل وب - {admin['username']})", "product", product_id)
+    import product_sync
+    product_sync.schedule_sync(_current_tenant.get().db, product_id, admin["id"])
     return {"ok": True}
 
 
@@ -7483,33 +7489,28 @@ async def api_broadcast(
     if not text and media_bytes is None:
         raise HTTPException(400, tr("متن یا فایل پیام نمی‌تواند خالی باشد."))
 
+    import bulk_sender
     user_ids = await asyncio.to_thread(db.get_all_user_ids)
-    sem = asyncio.Semaphore(10 if media_bytes is not None else 20)
-    counters = {"success": 0, "failed": 0}
+    token, database = _bot_token(), db
 
-    async def _send(uid):
-        async with sem:
-            if media_bytes is None:
-                ok = await tg_send(_bot_token(), uid, text)
-            elif media_type == "photo":
-                ok = await tg_send_photo(
-                    _bot_token(), uid, media_bytes, filename=filename,
-                    caption=text, content_type=content_type,
-                )
-            else:
-                ok = await tg_send_voice(
-                    _bot_token(), uid, media_bytes, filename=filename, caption=text,
-                )
-            counters["success" if ok else "failed"] += 1
+    async def send_one(uid):
+        if media_bytes is None:
+            return await tg_send(token, uid, text)
+        if media_type == "photo":
+            return await tg_send_photo(token, uid, media_bytes, filename=filename,
+                                       caption=text, content_type=content_type)
+        return await tg_send_voice(token, uid, media_bytes, filename=filename, caption=text)
 
-    await asyncio.gather(*[_send(uid) for uid in user_ids])
-    await asyncio.to_thread(
-        db.log_admin_action,
-        admin["id"], "broadcast",
-        f"ارسال {media_type or 'متن'} به {len(user_ids)} کاربر | موفق: {counters['success']} | ناموفق: {counters['failed']} "
-        f"(پنل وب - {admin['username']})",
-    )
-    return {"total": len(user_ids), "success": counters["success"], "failed": counters["failed"]}
+    async def job():
+        success, failed = await bulk_sender.broadcast(token, user_ids, send_one, concurrency=8)
+        await asyncio.to_thread(
+            database.log_admin_action, admin["id"], "broadcast",
+            f"ارسال {media_type or 'متن'} به {len(user_ids)} کاربر | موفق: {success} | ناموفق: {failed} "
+            f"(پنل وب - {admin['username']})",
+        )
+
+    bulk_sender.start(job())
+    return {"total": len(user_ids), "queued": True}
 
 
 # --------------------------------------------------------- live support chat --
@@ -10619,7 +10620,7 @@ def api_dsp_settings_put(profile_id: int, body: DspSettingsBody, admin=Depends(r
                 raise HTTPException(400, err)
         if key in ("dsub_accent_color", "dsub_secondary_color") and value and not re.fullmatch(r"#[0-9a-fA-F]{6}", value):
             raise HTTPException(400, "رنگ نامعتبر است؛ کد HEX شش‌رقمی مثل #6366F1 لازم است.")
-        if key in ("dsub_custom_btn_title", "dsub_custom_btn_url"):
+        if key in ("dsub_custom_btn_title", "dsub_custom_btn_url", "dsub_buttons"):
             err = ds.validate_custom_btn_value(key, value)
             if err:
                 raise HTTPException(400, err)
@@ -10842,7 +10843,7 @@ def api_set_setting(body: SettingBody, admin=Depends(require_permission("setting
         _err = _ds.validate_custom_template(body.value)
         if _err:
             raise HTTPException(400, _err)
-    if body.key in ("dsub_custom_btn_title", "dsub_custom_btn_url"):
+    if body.key in ("dsub_custom_btn_title", "dsub_custom_btn_url", "dsub_buttons"):
         import dedicated_sub as _ds
         _err = _ds.validate_custom_btn_value(body.key, body.value)
         if _err:
