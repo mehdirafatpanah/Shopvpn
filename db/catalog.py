@@ -1913,6 +1913,14 @@ class CatalogMixin:
         return new_id
 
 
+    def list_doctordns_configs(self) -> list:
+        with self._get_conn() as conn:
+            return conn.execute(
+                "SELECT c.id, c.username, c.panel_server_id FROM custom_configs c "
+                "JOIN panel_servers s ON s.id=c.panel_server_id "
+                "WHERE c.status='active' AND s.is_active=1 AND lower(s.panel_type)='doctordns'"
+            ).fetchall()
+
     def sync_custom_config_from_panel(self, custom_config_id: int, usage: dict):
         """حجم و تاریخ انقضای تغییرداده‌شده مستقیم روی پنل VPN را در رکورد محلی هم‌سو می‌کند
         (سرویس‌های استخر مشترک VPN+SSH مستثنی‌اند). ردیف به‌روز را برمی‌گرداند، یا None اگر تغییری نبود."""

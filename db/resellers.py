@@ -182,6 +182,14 @@ class ResellersMixin:
                 "UPDATE users SET reseller_tier=?, reseller_expires_at=?, reseller_reminder_sent='', is_reseller=? WHERE telegram_id=?",
                 (tier_code, new_expiry, 1 if is_full else 0, user_tg_id),
             )
+            if tier["model"] == "commission":
+                # بدون این پرچم، نماینده‌ی سطح کمیسیونی هیچ کارمزدی نمی‌گیرد.
+                conn.execute(
+                    "UPDATE users SET inline_reseller_enabled=1, "
+                    "inline_reseller_commission_percent=COALESCE(inline_reseller_commission_percent, ?) "
+                    "WHERE telegram_id=?",
+                    (int(tier["commission_min"] or 10), user_tg_id),
+                )
             if tier_code == "silver":
                 # درصد تخفیف اختصاصی نقره‌ای با تمدید حفظ شود (اگر هنگام انقضا پاک شده بود، برگردد)
                 keep = user["reseller_discount_percent"] or user["reseller_discount_percent_prev"]
@@ -338,6 +346,29 @@ class ResellersMixin:
     def delete_tier_qty_discount(self, discount_id: int) -> bool:
         with self._get_conn() as conn:
             return conn.execute("DELETE FROM reseller_tier_qty_discounts WHERE id=?", (discount_id,)).rowcount > 0
+
+
+    def _backfill_commission_enabled_v1(self, conn):
+        """یک‌بار: نماینده‌های سطح کمیسیونی که بدون پرچم کمیسیون فعال شده‌اند روشن می‌شوند.
+        کسانی که ادمین خودش غیرفعالشان کرده دست‌نخورده می‌مانند."""
+        key = "commission_enabled_backfill_v1"
+        if conn.execute("SELECT 1 FROM settings WHERE key=? LIMIT 1", (key,)).fetchone():
+            return
+        rows = conn.execute(
+            "SELECT u.telegram_id, t.commission_min FROM users u "
+            "JOIN reseller_tiers t ON t.code=u.reseller_tier "
+            "WHERE t.model='commission' AND COALESCE(u.inline_reseller_enabled,0)=0 "
+            "AND NOT EXISTS (SELECT 1 FROM admin_logs l WHERE l.action='commission_reseller_disable' "
+            "AND (l.details LIKE '%کاربر ' || u.telegram_id OR l.details LIKE '%کاربر ' || u.telegram_id || ' %'))"
+        ).fetchall()
+        for r in rows:
+            conn.execute(
+                "UPDATE users SET inline_reseller_enabled=1, "
+                "inline_reseller_commission_percent=COALESCE(inline_reseller_commission_percent, ?) "
+                "WHERE telegram_id=?",
+                (int(r["commission_min"] or 10), r["telegram_id"]),
+            )
+        conn.execute("INSERT OR IGNORE INTO settings (key, value) VALUES (?, '1')", (key,))
 
 
     def _backfill_renewal_tier_discount_v1(self, conn, fallback_days: int = 60):

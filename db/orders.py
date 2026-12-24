@@ -143,7 +143,10 @@ class OrdersMixin:
                 (tg_id,),
             ).fetchall()
             approved = [o for o in orders if o["status"] == "approved"]
-            pending_c = sum(1 for o in orders if o["status"] == "pending")
+            pending_c = conn.execute(
+                "SELECT COUNT(*) FROM orders o WHERE o.user_id=? AND " + self._AWAITING_REVIEW_SQL,
+                (tg_id,),
+            ).fetchone()[0]
             rejected_c = sum(1 for o in orders if o["status"] == "rejected")
             total_spent = sum(o["price"] or 0 for o in approved)
             total_topup = conn.execute(
@@ -671,16 +674,12 @@ class OrdersMixin:
     # سفارشی «در انتظار بررسی ادمین» است که کاربر خرید را تا انتها پیش برده و رسیدش را فرستاده باشد.
     # سفارش pending بدون رسید یعنی کاربر هنوز وسط خرید است (روش پرداخت را انتخاب نکرده، منتظر درگاه است،
     # یا بخشی از مبلغ را با کیف پول پرداخته و باقی را هنوز نپرداخته) و نباید برای ادمین تایید/رد بیاید.
+    # وجود رسید یعنی کاربر ادعای پرداخت دستی دارد؛ فاکتور درگاه/کریپتویی که قبلش ساخته و رها
+    # کرده نباید سفارش را از صف ادمین پنهان کند (تایید هم‌زمان را claim_order کنترل می‌کند).
+    # همه‌ی فهرست‌ها و شمارنده‌های «در انتظار تایید» باید فقط از همین شرط استفاده کنند.
     _AWAITING_REVIEW_SQL = (
         "o.status='pending' AND o.receipt_file_id IS NOT NULL AND o.receipt_file_id != '' "
-        "AND COALESCE(o.final_price, 1) > 0 "
-        "AND NOT EXISTS (SELECT 1 FROM crypto_invoices ci WHERE ci.kind='order' AND ci.ref_id=o.id) "
-        "AND NOT EXISTS (SELECT 1 FROM abangateway_invoices gi WHERE gi.kind='order' AND gi.ref_id=o.id AND gi.status IN ('new','pending')) "
-        "AND NOT EXISTS (SELECT 1 FROM blupal_invoices gi WHERE gi.kind='order' AND gi.ref_id=o.id AND gi.status IN ('new','pending')) "
-        "AND NOT EXISTS (SELECT 1 FROM noapay_invoices gi WHERE gi.kind='order' AND gi.ref_id=o.id AND gi.status IN ('new','pending')) "
-        "AND NOT EXISTS (SELECT 1 FROM extra_gateway_invoices gi WHERE gi.kind='order' AND gi.ref_id=o.id AND gi.status IN ('new','pending')) "
-        "AND NOT EXISTS (SELECT 1 FROM custom_gateway_invoices gi WHERE gi.kind='order' AND gi.ref_id=o.id AND gi.status IN ('new','pending')) "
-        "AND NOT EXISTS (SELECT 1 FROM card_to_card_invoices gi WHERE gi.kind='order' AND gi.ref_id=o.id AND gi.status='pending')"
+        "AND COALESCE(o.final_price, 1) > 0"
     )
 
     def count_orders_awaiting_review(self) -> int:
@@ -725,7 +724,7 @@ class OrdersMixin:
     def get_stats(self):
         with self._get_conn() as conn:
             users_c = conn.execute("SELECT COUNT(*) c FROM users").fetchone()["c"]
-            pending_c = conn.execute("SELECT COUNT(*) c FROM orders WHERE status='pending'").fetchone()["c"]
+            pending_c = conn.execute("SELECT COUNT(*) c FROM orders o WHERE " + self._AWAITING_REVIEW_SQL).fetchone()["c"]
             approved_c = conn.execute("SELECT COUNT(*) c FROM orders WHERE status='approved'").fetchone()["c"]
             rejected_c = conn.execute("SELECT COUNT(*) c FROM orders WHERE status='rejected'").fetchone()["c"]
             revenue = conn.execute(
@@ -804,7 +803,6 @@ class OrdersMixin:
                 row = conn.execute(
                     "SELECT "
                     "SUM(CASE WHEN o.status='approved' THEN 1 ELSE 0 END) approved_c, "
-                    "SUM(CASE WHEN o.status='pending' THEN 1 ELSE 0 END) pending_c, "
                     "SUM(CASE WHEN o.status='rejected' THEN 1 ELSE 0 END) rejected_c, "
                     "COALESCE(SUM(CASE WHEN o.status='approved' THEN COALESCE(o.final_price, p.price) ELSE 0 END),0) revenue "
                     "FROM orders o JOIN products p ON o.product_id=p.id "
@@ -812,7 +810,11 @@ class OrdersMixin:
                     (s, e),
                 ).fetchone()
                 approved = row["approved_c"] or 0
-                pending = row["pending_c"] or 0
+                pending = conn.execute(
+                    "SELECT COUNT(*) FROM orders o WHERE " + self._AWAITING_REVIEW_SQL
+                    + " AND date(o.created_at) BETWEEN ? AND ?",
+                    (s, e),
+                ).fetchone()[0]
                 rejected = row["rejected_c"] or 0
                 orders_revenue = row["revenue"] or 0
                 topup_row = conn.execute(
@@ -1762,7 +1764,11 @@ class OrdersMixin:
         if "audience" in fields:
             put("audience", fields["audience"] if fields["audience"] in ("all", "normal", "reseller") else "all")
         if "is_active" in fields:
-            put("is_active", 1 if fields["is_active"] else 0)
+            active = 1 if fields["is_active"] else 0
+            # فرم ویرایش وضعیت فعلی را هم می‌فرستد؛ فقط تغییر واقعی، تصمیم دستی مدیر حساب می‌شود
+            if active != row["is_active"]:
+                put("is_active", active)
+                put("auto_disabled", 0)
         if not sets:
             return
         params.append(code_id)
@@ -1778,7 +1784,18 @@ class OrdersMixin:
         text = text.translate(str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789"))
         return text.strip().upper()
 
+    def sync_discount_code_states(self) -> None:
+        """کد منقضی یا پرشده را غیرفعال می‌کند؛ اگر دوباره قابل استفاده شد (آزاد شدن یک مصرف
+        یا تمدید توسط مدیر) فعالش می‌کند. کدی که مدیر دستی خاموش کرده دست‌نخورده می‌ماند."""
+        spent = ("((COALESCE(max_uses,0)>0 AND used_count>=max_uses) "
+                 "OR (COALESCE(expires_at,'')<>'' AND expires_at < ?))")
+        now = datetime.utcnow().isoformat()
+        with self._get_conn() as conn:
+            conn.execute(f"UPDATE discount_codes SET is_active=0, auto_disabled=1 WHERE is_active=1 AND {spent}", (now,))
+            conn.execute(f"UPDATE discount_codes SET is_active=1, auto_disabled=0 WHERE auto_disabled=1 AND NOT {spent}", (now,))
+
     def get_discount_code(self, code: str):
+        self.sync_discount_code_states()
         raw = str(code or "").strip()
         normalized = self._normalize_discount_input(code)
         if not normalized:
@@ -1792,6 +1809,7 @@ class OrdersMixin:
 
 
     def get_discount_code_by_id(self, code_id: int):
+        self.sync_discount_code_states()
         with self._get_conn() as conn:
             return conn.execute("SELECT * FROM discount_codes WHERE id=?", (code_id,)).fetchone()
 
@@ -1801,6 +1819,7 @@ class OrdersMixin:
         (source='bulk_admin') از صفحات مدیریتی که هر کد را با دکمه‌ی جدا نشان
         می‌دهند - چون تعدادشان می‌تواند صدها/هزاران باشد و کیبورد تلگرام را
         بشکند؛ خودِ کدها در دیتابیس و در گزارش‌ها/API دست‌نخورده می‌مانند."""
+        self.sync_discount_code_states()
         with self._get_conn() as conn:
             if exclude_source:
                 return conn.execute(
@@ -1814,7 +1833,7 @@ class OrdersMixin:
             row = conn.execute("SELECT is_active FROM discount_codes WHERE id=?", (code_id,)).fetchone()
             if row:
                 conn.execute(
-                    "UPDATE discount_codes SET is_active=? WHERE id=?",
+                    "UPDATE discount_codes SET is_active=?, auto_disabled=0 WHERE id=?",
                     (0 if row["is_active"] else 1, code_id),
                 )
 
@@ -1871,6 +1890,7 @@ class OrdersMixin:
             conn.execute(
                 "UPDATE discount_codes SET used_count = MAX(used_count - 1, 0) WHERE id=?", (code_id,)
             )
+        self.sync_discount_code_states()
 
 
     def claim_discount_use(self, code_id: int, user_id: int) -> bool:
@@ -1879,16 +1899,18 @@ class OrdersMixin:
             cur = conn.execute(
                 "UPDATE discount_codes SET used_count = used_count + 1 WHERE id=? AND is_active=1 "
                 "AND (COALESCE(max_uses, 0) = 0 OR used_count < max_uses) "
+                "AND (COALESCE(expires_at, '') = '' OR expires_at >= ?) "
                 "AND (COALESCE(per_user_limit, 0) = 0 OR "
                 "(SELECT COUNT(*) FROM discount_redemptions WHERE code_id=? AND user_id=?) < per_user_limit)",
-                (code_id, code_id, user_id),
+                (code_id, datetime.utcnow().isoformat(), code_id, user_id),
             )
             if cur.rowcount == 0:
                 return False
             conn.execute(
                 "INSERT INTO discount_redemptions (code_id, user_id) VALUES (?, ?)", (code_id, user_id)
             )
-            return True
+        self.sync_discount_code_states()
+        return True
 
 
     def _discount_user_invalid_reason(self, row, user_id: int):
@@ -1934,13 +1956,13 @@ class OrdersMixin:
         حداقل/حداکثر خرید و محصول/دسته‌ی اختصاصی را هم چک می‌کنند."""
         if not row:
             return "کد تخفیف یافت نشد."
-        if not row["is_active"]:
-            return "این کد تخفیف غیرفعال است."
         if row["max_uses"] and row["used_count"] >= row["max_uses"]:
             return "سقف استفاده از این کد تخفیف تمام شده است."
         expires_at = row["expires_at"] if "expires_at" in row.keys() else None
         if expires_at and datetime.utcnow().isoformat() > expires_at:
             return "این کد تخفیف منقضی شده است."
+        if not row["is_active"]:
+            return "این کد تخفیف غیرفعال است."
 
         row_product_id = row["product_id"] if "product_id" in row.keys() else None
         row_category_id = row["category_id"] if "category_id" in row.keys() else None
@@ -2346,13 +2368,13 @@ class OrdersMixin:
 
     _PENDING_TOPUPS_WHERE = (
         "t.status='pending' "
-        "AND NOT EXISTS (SELECT 1 FROM crypto_invoices ci WHERE ci.kind='wallet_topup' AND ci.ref_id=t.id) "
+        "AND ((t.receipt_file_id IS NOT NULL AND t.receipt_file_id != '') OR (NOT EXISTS (SELECT 1 FROM crypto_invoices ci WHERE ci.kind='wallet_topup' AND ci.ref_id=t.id) "
         "AND NOT EXISTS (SELECT 1 FROM abangateway_invoices gi WHERE gi.kind='wallet_topup' AND gi.ref_id=t.id AND gi.status IN ('new','pending')) "
         "AND NOT EXISTS (SELECT 1 FROM blupal_invoices gi WHERE gi.kind='wallet_topup' AND gi.ref_id=t.id AND gi.status IN ('new','pending')) "
         "AND NOT EXISTS (SELECT 1 FROM noapay_invoices gi WHERE gi.kind='wallet_topup' AND gi.ref_id=t.id AND gi.status IN ('new','pending')) "
         "AND NOT EXISTS (SELECT 1 FROM extra_gateway_invoices gi WHERE gi.kind='wallet_topup' AND gi.ref_id=t.id AND gi.status IN ('new','pending')) "
         "AND NOT EXISTS (SELECT 1 FROM custom_gateway_invoices gi WHERE gi.kind='wallet_topup' AND gi.ref_id=t.id AND gi.status IN ('new','pending')) "
-        "AND NOT EXISTS (SELECT 1 FROM card_to_card_invoices gi WHERE gi.kind='wallet_topup' AND gi.ref_id=t.id AND gi.status='pending') "
+        "AND NOT EXISTS (SELECT 1 FROM card_to_card_invoices gi WHERE gi.kind='wallet_topup' AND gi.ref_id=t.id AND gi.status='pending'))) "
     )
 
     def get_pending_topups(self):
