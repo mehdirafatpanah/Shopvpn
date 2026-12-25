@@ -460,7 +460,7 @@ const deep=a=>{
 const mineApps=D.apps[mine]||[];
 const mainCfg=D.main||{};
 const mainApp=mainCfg.show===false?null:((mainCfg.apps||{})[mine]||null);
-const first=mainApp||mineApps.find(a=>a.add)||mineApps[0];
+const first=(mainCfg.apps||{})[mine]||mineApps.find(a=>a.add)||mineApps[0];
 function renderMain(show,title,app){
   const box=$('#mainapp');
   if(!show||!app){box.hidden=true;return}
