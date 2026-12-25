@@ -2551,6 +2551,12 @@ class DatabaseBase:
             "CREATE UNIQUE INDEX IF NOT EXISTS idx_custom_configs_sub_token "
             "ON custom_configs(sub_token) WHERE sub_token IS NOT NULL"
         )
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS sub_user_links ("
+            "token TEXT PRIMARY KEY, config_id INTEGER NOT NULL, user_no INTEGER NOT NULL, "
+            "upstream_url TEXT NOT NULL, UNIQUE(config_id, user_no))"
+        )
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_sub_user_links_url ON sub_user_links(upstream_url)")
         # پروفایل‌های ساب اختصاصی (چند دامنه، هر کدام با تنظیمات مستقل)؛ ساب مرکزی همان تنظیمات settings است
         conn.execute(
             "CREATE TABLE IF NOT EXISTS dsub_profiles ("

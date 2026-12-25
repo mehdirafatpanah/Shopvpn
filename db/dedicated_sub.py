@@ -50,6 +50,17 @@ class DedicatedSubMixin:
             row = conn.execute("SELECT * FROM custom_configs WHERE sub_token=?", (token,)).fetchone()
             if row is not None:
                 return row
+            user_row = conn.execute(
+                "SELECT token, config_id, user_no, upstream_url FROM sub_user_links WHERE token=?", (token,)
+            ).fetchone()
+            if user_row is not None:
+                owner = conn.execute("SELECT * FROM custom_configs WHERE id=?", (user_row["config_id"],)).fetchone()
+                if owner is None:
+                    return None
+                data = dict(owner)
+                data.update({"subscription_url": user_row["upstream_url"], "sub_token": user_row["token"],
+                             "is_user_link": 1, "user_no": user_row["user_no"]})
+                return data
             node_row = conn.execute("SELECT * FROM node_subscriptions WHERE token=?", (token,)).fetchone()
             if node_row is None:
                 return None
@@ -62,6 +73,30 @@ class DedicatedSubMixin:
     def ds_get_config(self, config_id: int):
         with self._get_conn() as conn:
             return conn.execute("SELECT * FROM custom_configs WHERE id=?", (config_id,)).fetchone()
+
+    def ds_sync_user_links(self, config_id: int, urls) -> None:
+        """ثبت لینک مستقل هر کاربر؛ توکن هر شماره‌ی کاربر ثابت می‌ماند."""
+        urls = [u for u in urls if u]
+        if not config_id or not urls:
+            return
+        with self._get_conn() as conn:
+            for number, url in enumerate(urls, start=1):
+                conn.execute(
+                    "INSERT INTO sub_user_links (token, config_id, user_no, upstream_url) VALUES (?,?,?,?) "
+                    "ON CONFLICT(config_id, user_no) DO UPDATE SET upstream_url=excluded.upstream_url",
+                    (secrets.token_urlsafe(18), int(config_id), number, url),
+                )
+            conn.execute("DELETE FROM sub_user_links WHERE config_id=? AND user_no>?", (int(config_id), len(urls)))
+
+    def ds_user_link_by_upstream(self, url: str):
+        if not url:
+            return None
+        with self._get_conn() as conn:
+            return conn.execute(
+                "SELECT l.token, l.config_id, l.user_no, c.username, c.user_limit FROM sub_user_links l "
+                "JOIN custom_configs c ON c.id=l.config_id WHERE l.upstream_url=? ORDER BY l.config_id DESC LIMIT 1",
+                (url,),
+            ).fetchone()
 
     def ds_find_config_by_sub_url(self, url: str):
         """جدیدترین سرویسی که subscription_url آن همین لینک است."""
