@@ -76,6 +76,17 @@ def filter_products(products, cc) -> list:
     return [p for p in products if is_renewable_for(p, cc)]
 
 
+
+def usage_reset_policy(mode: str, carry_volume: bool) -> tuple[bool, bool]:
+    """برمی‌گرداند (reset_usage, preserve_remaining) برای اجرای تمدید.
+
+    وقتی انتقال حجم فعال است، مصرف قبلی هرگز نباید ریست شود؛ حتی اگر پلن
+    نامحدود باشد یا snapshot پنل قابل‌خواندن نباشد. در غیر این صورت، ریست
+    فقط برای تمدید کاملِ بدون انتقال حجم انجام می‌شود.
+    """
+    return mode == "full" and not carry_volume, False
+
+
 def order_flags(product):
     """(carry_volume, carry_time) برای ذخیره روی سفارش تمدید."""
     rules = product_rules(product)

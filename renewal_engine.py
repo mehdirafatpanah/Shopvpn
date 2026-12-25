@@ -17,6 +17,7 @@ from datetime import datetime, timedelta, timezone
 from panel_providers import get_provider, PanelError
 from user_limit import provider_kwargs
 import renewal_log
+import renewal_rules
 
 logger = logging.getLogger(__name__)
 _GB = 1024 ** 3
@@ -268,22 +269,15 @@ async def _execute_renewal(db, order) -> str:
         try:
             provider = get_provider(server)
             before = await renewal_log.service_snapshot(db, cc, provider)
-            # تمدید کامل: مصرف ریست نمی‌شود؛ حجم بسته‌ی جدید مستقیماً روی سقف قبلی جمع می‌شود
-            # (در نتیجه حجم باقیمانده + بسته‌ی جدید)، دقیقاً مثل زمان که روی زمان باقیمانده جمع می‌شود.
-            # فرمول قبلی (سقف = باقیمانده + بسته، سپس ریست مصرف) به موفق‌شدن مرحله‌ی ریست وابسته بود؛
-            # اگر ریست اعمال نمی‌شد، باقیمانده‌ی نهایی می‌شد «دو برابرِ باقیمانده‌ی قبلی» و بسته‌ی جدید گم می‌شد.
-            # فقط وقتی سقف فعلی مشخص و محدود نباشد (سرویس نامحدود/وضعیت نامعلوم)، رفتار قبلی حفظ می‌شود.
-            reset_usage = (mode == "full")
-            preserve_remaining = (mode == "full")
             # قوانین «تمدید کامل» محصول (snapshot روی سفارش)؛ NULL = رفتار قدیمی (انتقال هر دو).
             carry_volume, carry_time = _carry_flags(order)
-            if mode == "full" and add_volume and before.get("total_bytes") and carry_volume:
-                reset_usage = False
-                preserve_remaining = False
-            if mode == "full" and not carry_volume:
-                # بدون انتقال حجم: مصرف صفر و سقف دقیقاً بسته‌ی جدید (حجم باقیمانده حذف می‌شود).
-                reset_usage = True
-                preserve_remaining = False
+            # انتقال حجم یعنی مصرف قبلی نباید تحت هیچ شرایطی ریست شود؛ بسته‌ی جدید
+            # مستقیماً به سقف فعلی اضافه می‌شود. این قاعده حتی برای پلن نامحدود
+            # (add_volume=0) و زمانی که snapshot پنل ناقص/غیرقابل‌خواندن است برقرار است.
+            # در نسخه‌ی قبلی، reset_usage در این دو حالت True باقی می‌ماند و 3x-ui
+            # ترافیک تمام inboundهای کاربر را صفر می‌کرد؛ عملاً قانون محصول نادیده گرفته می‌شد.
+            reset_usage, preserve_remaining = renewal_rules.usage_reset_policy(mode, carry_volume)
+            # بدون انتقال حجم: مصرف صفر و سقف دقیقاً بسته‌ی جدید (حجم باقیمانده حذف می‌شود).
             panel_add_days = add_days
             time_reset_applied = False
             if mode == "full" and not carry_time and add_days:
