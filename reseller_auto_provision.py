@@ -274,12 +274,13 @@ async def provision_auto_config(
         if local_panel_id is not None:
             for item in built:
                 try:
-                    local_db.add_custom_config(
+                    cc_id = local_db.add_custom_config(
                         user_id, local_panel_id, item["username"], item["volume_gb"], item["duration_days"],
                         item["subscription_url"], order_id=order_id, source=source,
                         product_id=product_id_for_config, user_limit=item.get("user_limit"),
                         panel_target_config=(dict(target_cfg, panel_server_id=int(local_panel_id)) if target_cfg else None),
                     )
+                    local_db.ds_sync_user_links(cc_id, item.get("user_subscription_urls") or [])
                 except Exception:
                     # این دیگر یک شکست ساختاری قابل‌پیش‌بینی (مثل FK قبلی) نیست -
                     # اگر همچنان رخ دهد (مثلاً دیتابیس قفل/خراب) حداقل لاگ می‌شود

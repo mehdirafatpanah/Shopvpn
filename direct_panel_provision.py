@@ -322,6 +322,8 @@ async def _provision_vpn(db, product, quantity: int = 1, user_id: int = None, or
                 with db._get_conn() as conn:
                     conn.execute("UPDATE custom_configs SET source_product_id=? WHERE id=?",
                                  (int(product["id"]), item["custom_config_id"]))
+                if not shared_pool:
+                    db.ds_sync_user_links(item["custom_config_id"], item.get("user_subscription_urls") or [])
             except Exception:
                 # مسیر خودِ ساخت روی پنل قبلاً موفق شده (والا اصلاً به این بلوک
                 # نمی‌رسیدیم)؛ اینجا فقط ثبت محلی سرویس است، پس raise نمی‌کنیم
@@ -405,6 +407,7 @@ async def _provision_combined(db, product, quantity: int = 1, user_id: int = Non
 
     for item in vpn_items:
         item["quota_pool_id"] = int(pool_id)
+        item.pop("user_subscription_urls", None)
     return vpn_items
 
 
@@ -555,6 +558,7 @@ async def _provision_multi_unit(db, product, panel_ids, node_ids, user_id, order
                 entry["node_subscription_id"] = int(node_sub_id)
         return ssh_items, rollback
     primary = dict(vpn_items[0])
+    primary.pop("user_subscription_urls", None)
     primary["quota_pool_id"] = int(pool_id)
     return [primary], rollback
 
@@ -575,6 +579,29 @@ def _product_ssh_protocols(product) -> list:
 def _product_ssh_protocol(product) -> str:
     """پروتکل اصلی (اولین)؛ برای مسیرهای تک‌پروتکلی (SSH تنها / ترکیبی VPN+SSH)."""
     return _product_ssh_protocols(product)[0]
+
+
+async def _provision_node_units(db, product, quantity, user_id, order_id, **options) -> list:
+    """هر واحد محصول تک‌نودی لینک اشتراک و سهمیه‌ی مستقل خودش را می‌گیرد؛ همه‌یا‌هیچ."""
+    output = []
+    try:
+        for _ in range(quantity):
+            output.extend(await provision_ssh_direct(db, product, 1, user_id, order_id, **options))
+    except Exception:
+        from ssh_providers import get_ssh_provider
+        from quota_reconciler import _env_secret_resolver
+        nodes = {int(n["id"]): n for n in db.list_ssh_nodes()}
+        for item in output:
+            try:
+                provider = get_ssh_provider(nodes[item["node_id"]], secret_resolver=_env_secret_resolver)
+                await provider.delete_account(item["account_id"])
+            except Exception:
+                logger.exception("node units rollback failed for %s", item["account_id"])
+            with db._get_conn() as conn:
+                conn.execute("DELETE FROM node_subscriptions WHERE id=?", (item["node_subscription_id"],))
+            db.delete_quota_pool(item["quota_pool_id"])
+        raise
+    return output
 
 
 async def provision_ssh_direct(db, product, quantity: int = 1, user_id: int = None, order_id: int = None,
@@ -608,6 +635,9 @@ async def provision_ssh_direct(db, product, quantity: int = 1, user_id: int = No
     if first_use is None:
         first_use = pool_first_use(db, product, [product["provision_server_id"]] if product["provision_server_id"] else [])
     first_use = bool(first_use and duration_days)
+    if quantity > 1 and create_node_subscription and node_subscription_id is None and pool_id is None:
+        return await _provision_node_units(db, product, quantity, user_id, order_id, allow_openvpn=allow_openvpn,
+                                           node_id=node_id, protocol=protocol, first_use=first_use)
     # از اولین اتصال: انقضا تا اولین مصرف خالی می‌ماند و quota_reconciler آن را شروع می‌کند.
     expires_at = (datetime.now(timezone.utc) + timedelta(days=duration_days)).isoformat() if duration_days and not first_use else None
 

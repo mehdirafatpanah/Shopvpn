@@ -51,6 +51,8 @@ def _snapshot_ok(provider, cc) -> bool:
 
 async def heal_config(db, cc) -> bool:
     """یک سرویس بدون کانفیگ را با قالب فعلی پنل هم‌گام می‌کند؛ True یعنی تغییری اعمال شد."""
+    if isinstance(cc, dict) and cc.get("is_user_link"):
+        return False
     cid = int(cc["id"])
     now = time.monotonic()
     if now - _last_heal.get(cid, -HEAL_COOLDOWN) < HEAL_COOLDOWN:

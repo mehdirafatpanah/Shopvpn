@@ -157,6 +157,94 @@ class NodeSyncTests(unittest.TestCase):
         self.assertEqual(self._sync(pid)["changed"], 1)
         self.assertEqual(len(self.db.ssh_accounts_for_config(cc)), 2)
 
+    def test_bulk_node_only_units_get_separate_links(self):
+        pid = self._product(provision_ssh_node_id=self.n1)
+        built = asyncio.run(direct_panel_provision.provision_ssh_direct(
+            self.db, self.db.get_product(pid), quantity=3, user_id=1))
+        self.assertEqual(len({b["node_subscription_id"] for b in built}), 3)
+        self.assertEqual(len({b["quota_pool_id"] for b in built}), 3)
+        self.db.set_product_extra_targets(pid, [], [self.n2])
+        self.assertEqual(self._sync(pid)["changed"], 3)
+
+    def test_panel_error_does_not_block_new_node(self):
+        class Broken(Fake):
+            async def resync_user_template(self, username):
+                raise RuntimeError("panel down")
+
+        panel = self.db.add_panel_server("a", "marzban", "http://a", "u", "p")
+        pid = self._product(provision_server_id=panel, provision_ssh_node_id=self.n1)
+        cc = self.db.add_custom_config(1, panel, "old", 10, 30, "http://a/sub/old", source="direct_product",
+                                       start_on_first_use=False)
+        with self.db._get_conn() as conn:
+            conn.execute("UPDATE custom_configs SET source_product_id=? WHERE id=?", (pid, cc))
+        product_sync.get_provider = Broken
+        result = asyncio.run(product_sync.sync_product_services(self.db, pid))
+        self.assertEqual(result["failed"], 1, result)
+        self.assertEqual(len(self.db.ssh_accounts_for_config(cc)), 1)
+
+    def _dsub(self):
+        self.db.set_setting("dsub_enabled", "1")
+        self.db.set_setting("dsub_base_url", "https://sub.example.com")
+        dedicated_sub.is_enabled = REAL_IS_ENABLED
+        dedicated_sub.panels_dsub_off_message = REAL_OFF_MESSAGE
+
+    def _panel(self, name):
+        return self.db.add_panel_server(name, "marzban", f"http://{name}", "u", "p")
+
+    def _buy(self, pid):
+        return asyncio.run(direct_panel_provision.provision_direct(self.db, self.db.get_product(pid), user_id=1))[0]
+
+    def test_removed_node_is_detached(self):
+        self._dsub()
+        pid = self._product(provision_ssh_node_id=self.n1)
+        self.db.set_product_extra_targets(pid, [], [self.n2])
+        self._buy(pid)
+        self.db.set_product_extra_targets(pid, [], [])
+        self.assertEqual(self._sync(pid)["changed"], 1)
+        rows = product_sync._rows(self.db, "SELECT node_id FROM ssh_accounts", ())
+        self.assertEqual([r["node_id"] for r in rows], [self.n1])
+
+    def test_node_only_gets_panel_on_same_link(self):
+        self._dsub()
+        pid = self._product(provision_ssh_node_id=self.n1)
+        sub_id = self._buy(pid)["node_subscription_id"]
+        link = dedicated_sub.link_for_node_subscription(self.db, sub_id)
+        panel = self._panel("a")
+        self.db.edit_product(pid, provision_server_id=panel)
+        self.assertEqual(self._sync(pid)["changed"], 1)
+        cc = product_sync._rows(self.db, "SELECT id FROM custom_configs", ())[0]["id"]
+        self.assertEqual(dedicated_sub.link_for_config(self.db, cc), link)
+        self.assertEqual(len(dedicated_sub.ssh_uris_for_config(self.db, cc)), 1)
+        self._sync(pid)
+        self.assertEqual(len(product_sync._rows(self.db, "SELECT id FROM custom_configs", ())), 1)
+        self.assertEqual(len(dedicated_sub.ssh_uris_for_config(self.db, cc)), 1)
+
+    def test_replaced_primary_panel_keeps_link_and_usage(self):
+        self._dsub()
+        a, b, c = self._panel("a"), self._panel("b"), self._panel("c")
+        pid = self._product(provision_server_id=a)
+        cc = self._buy(pid)["custom_config_id"]
+        link = dedicated_sub.link_for_config(self.db, cc)
+        pool = product_sync._ensure_pool(self.db, dict(self.db.ds_get_config(cc)))
+        self.db.record_usage_snapshot("vpn", f"custom_config:{cc}", 1000)
+        self.db.edit_product(pid, provision_server_id=b)
+        self.assertEqual(self._sync(pid)["changed"], 1)
+        self.assertEqual(self.db.ds_get_config(cc)["panel_server_id"], b)
+        self.assertEqual(dedicated_sub.link_for_config(self.db, cc), link)
+        self.assertEqual(self.db.panel_links_for_config(cc), [])
+        self.assertEqual(self.db.get_quota_usage(pool)["used_bytes"], 1000)
+
+        self.db.set_product_extra_targets(pid, [c], [])
+        self._sync(pid)
+        link_id = self.db.panel_links_for_config(cc)[0]["id"]
+        self.db.record_usage_snapshot("vpn", f"panel_link:{link_id}", 500)
+        self.db.edit_product(pid, provision_server_id=c)
+        self.db.set_product_extra_targets(pid, [], [])
+        self._sync(pid)
+        self.assertEqual(self.db.ds_get_config(cc)["panel_server_id"], c)
+        self.assertEqual(self.db.panel_links_for_config(cc), [])
+        self.assertEqual(self.db.get_quota_usage(pool)["used_bytes"], 1500)
+
 
 if __name__ == "__main__":
     unittest.main()

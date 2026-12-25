@@ -309,6 +309,18 @@ def _b64_decode(value: str) -> str:
     return decoded if decoded and "://" in decoded else value
 
 
+def _decode_title(value: str) -> str:
+    """هدر profile-title به شکل «base64:...» یا متن ساده."""
+    value = value.strip()
+    if not value.lower().startswith("base64:"):
+        return value
+    raw = value[7:].strip()
+    try:
+        return base64.b64decode(raw + "=" * (-len(raw) % 4)).decode("utf-8", errors="ignore")
+    except (binascii.Error, ValueError):
+        return ""
+
+
 async def fetch_individual_links(sub_url: str) -> list:
     """
     محتوای خودِ لینک اشتراک (subscription_url) را می‌گیرد و لیست کانفیگ‌های
@@ -457,7 +469,7 @@ async def _fetch_sub_info_raw(link: str) -> dict:
 
                 title = headers.get("profile-title")
                 if title:
-                    result["title"] = _b64_decode(title)
+                    result["title"] = _decode_title(title)
 
                 return result
     except Exception as e:

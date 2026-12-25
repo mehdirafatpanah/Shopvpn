@@ -65,6 +65,7 @@ import renewal_rules
 #‍​‌‌​​​‌‌​‌‌​​‌​‌​‌‌​‌‌​​​‌‌​​‌​‌​‌‌​‌‌‌​​‌‌​‌‌‌‌​‌‌‌​​‌​‍
 from temp_messages import schedule_message_autodelete
 from force_join import is_channel_member, missing_channels, join_text, CHECK_CALLBACK, TERMS_ACCEPT_CALLBACK, terms_keyboard, _join_keyboard
+from config_delivery import user_links_messages
 from sub_info import fetch_sub_info, format_sub_info_fa, fetch_individual_links
 from jalali import to_jalali_str
 from stock_alerts import check_and_notify_low_stock
@@ -5120,12 +5121,12 @@ def create_user_router(db, is_main_bot: bool = True, bot_manager=None) -> Router
         server = db.get_panel_server(cc["panel_server_id"])
         return bool(server and server["panel_type"] == "wui")
 
-    async def _send_user_links(message: Message, subscriptions: list) -> None:
-        for item in subscriptions:
-            await message.answer(
-                f"👤 کاربر {item['user']}\n<code>{escape_html(item['subscription_url'])}</code>",
-                parse_mode="HTML",
-            )
+    async def _send_user_links(message: Message, subscriptions: list, config_id: int) -> None:
+        urls = [item["subscription_url"] for item in subscriptions]
+        await asyncio.to_thread(db.ds_sync_user_links, config_id, urls)
+        links = [await asyncio.to_thread(dedicated_sub.dedicated_link_for_upstream, db, url) for url in urls]
+        for text in user_links_messages(links):
+            await message.answer(text, parse_mode="HTML")
 
     @router.callback_query(F.data.startswith("svc_ulinks:"))
     async def cb_service_user_links(call: CallbackQuery):
@@ -5141,7 +5142,7 @@ def create_user_router(db, is_main_bot: bool = True, bot_manager=None) -> Router
         except PanelError as e:
             await call.message.answer(tr(f"⛔️ دریافت لینک‌ها ناموفق بود: {e}"))
             return
-        await _send_user_links(call.message, result.raw.get("user_subscriptions") or [])
+        await _send_user_links(call.message, result.raw.get("user_subscriptions") or [], cc["id"])
 
     def _is_test_item(item) -> bool:
         return item["kind"] == "custom" and item["custom"]["source"] == "test"
@@ -6069,7 +6070,7 @@ def create_user_router(db, is_main_bot: bool = True, bot_manager=None) -> Router
             (await asyncio.to_thread(db.update_custom_config_subscription_url, cc["id"], result.subscription_url))
         leak_index.schedule_refresh(db, cc["id"])
         if _has_user_links(cc):
-            await _send_user_links(call.message, (result.raw or {}).get("user_subscriptions") or [])
+            await _send_user_links(call.message, (result.raw or {}).get("user_subscriptions") or [], cc["id"])
         (await asyncio.to_thread(db.add_custom_config_history, cc["id"], "cut_access", "دسترسی قطع و لینک جدید صادر شد"))
         item2 = _find_my_orders_item(user_tg_id, cb_id)
         if item2:

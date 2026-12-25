@@ -405,6 +405,12 @@ def dedicated_link_for_upstream(db, upstream_url: str) -> str:
             return upstream_url
         if not is_enabled(db):
             return upstream_url
+        user = db.ds_user_link_by_upstream(upstream_url)
+        if user is not None:
+            if not link_for_config(db, user["config_id"]):
+                return upstream_url
+            profile = profile_for_config(db, user["config_id"])
+            return link_for_token(db, user["token"], profile) or upstream_url
         row = db.ds_find_config_by_sub_url(upstream_url)
         if row is None:
             return upstream_url

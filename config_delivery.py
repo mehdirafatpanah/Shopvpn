@@ -311,6 +311,39 @@ async def _send_individual_configs(bot: Bot, user_tg_id: int, links: list, db=No
                 pass
 
 
+_USER_ORDINALS = ("اول", "دوم", "سوم", "چهارم", "پنجم", "ششم", "هفتم", "هشتم", "نهم", "دهم")
+
+
+def user_links_messages(links: list, L=None) -> list:
+    """لینک همه‌ی کاربران در یک پیام (در صورت عبور از سقف تلگرام، چند پیام)."""
+    L = L or (lambda t: t)
+    messages, chunk = [], ""
+    for number, link in enumerate(links, start=1):
+        label = _USER_ORDINALS[number - 1] if number <= len(_USER_ORDINALS) else str(number)
+        piece = f"👤 {L('کاربر ' + label)}:\n<code>{_h(link)}</code>\n\n"
+        if chunk and len(chunk) + len(piece) > 3800:
+            messages.append(chunk.rstrip())
+            chunk = ""
+        chunk += piece
+    if chunk:
+        messages.append(chunk.rstrip())
+    return messages
+
+
+def grouped_user_links(db, links: list, user_tg_id: int = None):
+    """اگر همه‌ی لینک‌ها لینک کاربرانِ W-UI باشند، پیام‌های تجمیعی؛ وگرنه None."""
+    if db is None or len(links) < 2 or not _delivery_flags(db)[0]:
+        return None
+    try:
+        if not all(db.ds_user_link_by_upstream(link) is not None for link in links):
+            return None
+        shown = [dedicated_sub.dedicated_link_for_upstream(db, link) for link in links]
+    except Exception:
+        logger.warning("ساخت پیام تجمیعی لینک کاربران ناموفق بود.", exc_info=True)
+        return None
+    return user_links_messages(shown, lambda t: localized(t, db, user_tg_id))
+
+
 def _delivery_flags(db) -> tuple:
     """خروجی: (ارسال لینک اشتراک فعال است؟, ارسال کانفیگ‌های تکی فعال است؟).
     اگر db داده نشود (فراخوانی قدیمی بدون این پارامتر)، هر دو پیش‌فرض فعال‌اند."""
@@ -680,7 +713,8 @@ async def prepare_delivery(link: str, product_name: str, idx: int, total: int,
             if svc.get("is_sub"):
                 try:
                     raw_link = await asyncio.to_thread(dedicated_sub.upstream_for_link, db, link)
-                    cc = await asyncio.to_thread(db.ds_find_config_by_sub_url, raw_link)
+                    cc = (await asyncio.to_thread(db.ds_find_config_by_sub_url, raw_link)
+                          or await asyncio.to_thread(db.ds_user_link_by_upstream, raw_link))
                     if cc is not None:
                         username = str(cc["username"] or "")
                 except Exception:
@@ -734,7 +768,8 @@ def _service_identity(db, link: str, svc: dict) -> tuple:
     if not svc.get("is_sub"):
         return "", None
     try:
-        cc = db.ds_find_config_by_sub_url(dedicated_sub.upstream_for_link(db, link))
+        upstream = dedicated_sub.upstream_for_link(db, link)
+        cc = db.ds_find_config_by_sub_url(upstream) or db.ds_user_link_by_upstream(upstream)
     except Exception:
         return "", None
     if cc is None:
@@ -986,7 +1021,12 @@ async def deliver_config_to_user(
     if db is not None and order_id and not is_test:
         await _send_product_extras(bot, user_tg_id, db, order_id, product_name)
 
-    for idx, link in enumerate(links, start=1):
+    grouped = await asyncio.to_thread(grouped_user_links, db, links, user_tg_id)
+    for i, text in enumerate(grouped or []):
+        await _send_html(bot, user_tg_id, text,
+                         reply_markup=delivery_home_markup(db, user_tg_id) if i == len(grouped) - 1 else None)
+
+    for idx, link in enumerate([] if grouped else links, start=1):
         rich_out = {} if (db is not None and rich_message.rich_allowed(db, user_tg_id)) else None
         caption, extras = await prepare_delivery(link, product_name, idx, total, db=db, user_tg_id=user_tg_id, header_text=header_text, panel_type=delivery_panel_type, rich_out=rich_out)
 
