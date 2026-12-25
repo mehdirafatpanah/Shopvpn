@@ -214,6 +214,9 @@ async def provision_auto_config(
             built.append({
                 "username": result.username,
                 "subscription_url": result.subscription_url,
+                "user_subscription_urls": [
+                    item["subscription_url"] for item in ((result.raw or {}).get("user_subscriptions") or [])
+                ],
                 "volume_gb": volume_gb,
                 "duration_days": duration_days,
                 "user_limit": extra_kwargs.get("user_limit"),

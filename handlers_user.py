@@ -2580,7 +2580,11 @@ def create_user_router(db, is_main_bot: bool = True, bot_manager=None) -> Router
         else:
             await state.update_data(skip_wallet=False)
         
-        await _buy_start(call, state, bot, product_id, quantity)
+        data = await state.get_data()
+        config_name = None
+        if (data.get("wallet_choice_product_id"), data.get("wallet_choice_quantity")) == (product_id, quantity):
+            config_name = data.get("wallet_choice_config_name")
+        await _buy_start(call, state, bot, product_id, quantity, config_name=config_name)
 
     @router.callback_query(F.data.startswith("buy_start:"))
     async def cb_buy_start(call: CallbackQuery, state: FSMContext, bot: Bot):
@@ -2727,8 +2731,10 @@ def create_user_router(db, is_main_bot: bool = True, bot_manager=None) -> Router
         price_after_code = max(total_price - discount_amount, 0)
         
         # بررسی انتخاب کاربر: استفاده از کیف پول یا نه
-        skip_wallet = data.get("skip_wallet", False)
-        if not skip_wallet and wallet_allowed and price_after_code > 0:
+        skip_wallet = data.get("skip_wallet")
+        if skip_wallet is not None:
+            await state.update_data(skip_wallet=None)
+        if skip_wallet is None and wallet_allowed and price_after_code > 0:
             wallet_status = await asyncio.to_thread(db.get_wallet_status, call.from_user.id)
             balance = wallet_status["balance"]
             if balance > 0:
@@ -2879,7 +2885,7 @@ def create_user_router(db, is_main_bot: bool = True, bot_manager=None) -> Router
                 pass
 
     @router.callback_query(F.data.startswith("wallet_choice_custom:"))
-    async def cb_wallet_choice_custom(call: CallbackQuery, state: FSMContext):
+    async def cb_wallet_choice_custom(call: CallbackQuery, state: FSMContext, bot: Bot):
         """انتخاب کاربر برای کانفیگ سفارشی: استفاده از کیف پول یا نه"""
         choice = call.data.split(":")[1]  # 'use' or 'skip'
         data = await state.get_data()
@@ -2891,7 +2897,8 @@ def create_user_router(db, is_main_bot: bool = True, bot_manager=None) -> Router
             await state.update_data(skip_wallet=False)
         
         await call.answer()
-        await _custom_config_finalize_order(call.message, state, duration_days)
+        message = call.message.model_copy(update={"from_user": call.from_user}).as_(bot)
+        await _custom_config_finalize_order(message, state, duration_days)
 
     @router.callback_query(F.data == "custom_config_random_username", BuyFlow.waiting_config_name)
     async def cb_buy_random_config_name(call: CallbackQuery, state: FSMContext, bot: Bot):
@@ -3689,8 +3696,10 @@ def create_user_router(db, is_main_bot: bool = True, bot_manager=None) -> Router
         wallet_allowed = allowed_methods is None or "wallet" in allowed_methods
         
         # بررسی انتخاب کاربر: استفاده از کیف پول یا نه
-        skip_wallet = data.get("skip_wallet", False)
-        if not skip_wallet and wallet_allowed and price > 0:
+        skip_wallet = data.get("skip_wallet")
+        if skip_wallet is not None:
+            await state.update_data(skip_wallet=None)
+        if skip_wallet is None and wallet_allowed and price > 0:
             wallet_status = await asyncio.to_thread(db.get_wallet_status, message.from_user.id)
             balance = wallet_status["balance"]
             if balance > 0:
@@ -5102,7 +5111,37 @@ def create_user_router(db, is_main_bot: bool = True, bot_manager=None) -> Router
             "can_add_users": ul.service_upgrade_info(db, cc) is not None,
             "is_payg": bool(item.get("payg")),
             "can_renew": not db.custom_config_renew_blocked(cc),
+            "user_links_cb": f"svc_ulinks:{item['cb_id']}" if _has_user_links(cc) else None,
         }
+
+    def _has_user_links(cc) -> bool:
+        if int(cc["user_limit"] or 0) <= 1 or not cc["panel_server_id"]:
+            return False
+        server = db.get_panel_server(cc["panel_server_id"])
+        return bool(server and server["panel_type"] == "wui")
+
+    async def _send_user_links(message: Message, subscriptions: list) -> None:
+        for item in subscriptions:
+            await message.answer(
+                f"👤 کاربر {item['user']}\n<code>{escape_html(item['subscription_url'])}</code>",
+                parse_mode="HTML",
+            )
+
+    @router.callback_query(F.data.startswith("svc_ulinks:"))
+    async def cb_service_user_links(call: CallbackQuery):
+        item = _find_my_orders_item(call.from_user.id, call.data.split(":", 1)[1])
+        if not item or item["kind"] != "custom" or not _has_user_links(item["custom"]):
+            await call.answer(tr("این مورد یافت نشد."), show_alert=True)
+            return
+        await call.answer()
+        cc = item["custom"]
+        try:
+            server = await asyncio.to_thread(db.get_panel_server, cc["panel_server_id"])
+            result = await get_provider(server).get_user(cc["username"])
+        except PanelError as e:
+            await call.message.answer(tr(f"⛔️ دریافت لینک‌ها ناموفق بود: {e}"))
+            return
+        await _send_user_links(call.message, result.raw.get("user_subscriptions") or [])
 
     def _is_test_item(item) -> bool:
         return item["kind"] == "custom" and item["custom"]["source"] == "test"
@@ -6029,6 +6068,8 @@ def create_user_router(db, is_main_bot: bool = True, bot_manager=None) -> Router
         if result.subscription_url:
             (await asyncio.to_thread(db.update_custom_config_subscription_url, cc["id"], result.subscription_url))
         leak_index.schedule_refresh(db, cc["id"])
+        if _has_user_links(cc):
+            await _send_user_links(call.message, (result.raw or {}).get("user_subscriptions") or [])
         (await asyncio.to_thread(db.add_custom_config_history, cc["id"], "cut_access", "دسترسی قطع و لینک جدید صادر شد"))
         item2 = _find_my_orders_item(user_tg_id, cb_id)
         if item2:
@@ -6575,8 +6616,10 @@ def create_user_router(db, is_main_bot: bool = True, bot_manager=None) -> Router
         
         # بررسی انتخاب کاربر: استفاده از کیف پول یا نه
         data = await state.get_data()
-        skip_wallet = data.get("skip_wallet", False)
-        if not skip_wallet and price_after_code > 0:
+        skip_wallet = data.get("skip_wallet")
+        if skip_wallet is not None:
+            await state.update_data(skip_wallet=None)
+        if skip_wallet is None and price_after_code > 0:
             wallet_status = await asyncio.to_thread(db.get_wallet_status, user_tg_id)
             balance = wallet_status["balance"]
             if balance > 0:
