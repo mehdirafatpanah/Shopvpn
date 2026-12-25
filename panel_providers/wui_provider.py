@@ -355,6 +355,14 @@ class WUIProvider(BasePanelProvider):
             link = data.get("link") if isinstance(data, dict) else ""
             if not link:
                 link = await self._link(session, client["id"])
+            # rotate-keys لینک اختصاصی کاربران را باطل نمی‌کند؛ هرکدام جدا عوض می‌شود.
+            for item in await self._user_subscriptions(session, client["id"]):
+                await self._api(
+                    session, "POST", f"clients/{client['id']}/subscription/users/{item['user']}/rotate",
+                    "تغییر لینک اختصاصی کاربر",
+                )
+            client = dict(client)
+            client["user_subscriptions"] = await self._user_subscriptions(session, client["id"])
         return PanelUserResult(username=username, subscription_url=link, raw=client)
 
     async def set_enabled(self, username: str, enabled: bool) -> None:
