@@ -301,12 +301,15 @@ async def fetch_telegram_file(bot_token: str, file_id: str):
         return None
 
 
-async def send_document_bytes(bot_token: str, chat_id: int, data: bytes, filename: str, caption: str = "") -> bool:
+async def send_document_bytes(bot_token: str, chat_id: int, data: bytes, filename: str, caption: str = "",
+                              *, retry_if=None) -> bool:
     """ارسال فایل از روی بایت‌ها (مثلاً فایل .conf/.ovpn سرویس) بدون وابستگی به aiogram."""
     if not bot_token:
         return False
     url = f"https://api.telegram.org/bot{bot_token}/sendDocument"
     for attempt in range(1, 4):
+        if attempt > 1 and retry_if is not None and not await retry_if():
+            return False
         delay = attempt
         try:
             form = aiohttp.FormData()

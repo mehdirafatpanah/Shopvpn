@@ -8,7 +8,7 @@
 """
 
 import asyncio
-from config_delivery import qr_bytes_with_fallback, build_summary_text, get_post_delivery_media, get_post_delivery_text, prepare_delivery, service_link_groups, prepare_group_delivery, strip_html, delivery_home_markup_dict
+from config_delivery import qr_bytes_with_fallback, build_summary_text, get_post_delivery_media, get_post_delivery_text, prepare_delivery, service_link_groups, prepare_group_delivery, strip_html, delivery_home_markup_dict, user_qr_photos
 from admin_panel.telegram_notify import send_message as tg_send, send_photo as tg_send_photo, copy_message as tg_copy_message, send_document_bytes as tg_send_doc, send_sticker as tg_send_sticker
 import delivery_extras
 from config import BOT_TOKEN
@@ -65,6 +65,20 @@ async def _send_tutorial_picker_web(bot_token: str, user_tg_id: int, db) -> None
             reply_markup=keyboard,
         )
     except Exception:
+        pass
+
+
+async def _send_vpn_files_web(db, link, bot_token, user_tg_id, order_id=None):
+    async def send_one(f, **options):
+        return await tg_send_doc(bot_token, user_tg_id, f["content"], f["filename"], f["label"][:200], **options)
+
+    try:
+        files = await delivery_extras.collect_vpn_files(db, link, order_id)
+        if files:
+            await tg_send(bot_token, user_tg_id, "📎 فایل‌های اتصال این سرویس (WireGuard / OpenVPN):")
+            await delivery_extras.send_vpn_documents(db, files, send_one)
+    except Exception:
+        # Attachments are optional. Never abort delivery of the order.
         pass
 
 
@@ -145,13 +159,19 @@ async def deliver_config_to_user_web(
             parts = [caption, *extras]
             for part_no, part in enumerate(parts, start=1):
                 await _send_html(part, reply_markup=delivery_home_markup_dict(db, user_tg_id) if part_no == len(parts) else None)
+            async for qr_data, qr_caption in user_qr_photos(group, db, user_tg_id):
+                try:
+                    await tg_send_photo(bot_token, user_tg_id, qr_data, "config_qr.png", qr_caption)
+                except Exception:
+                    pass
             continue
         caption, extras = await prepare_delivery(link, product_name, idx, total, db=db, user_tg_id=user_tg_id, panel_type=delivery_panel_type)
 
         sent = False
         home_markup = delivery_home_markup_dict(db, user_tg_id)
         try:
-            qr_bytes = await qr_bytes_with_fallback(link, db)
+            links_only = await asyncio.to_thread(delivery_extras.wui_links_only, db, link, order_id) if db is not None else False
+            qr_bytes = None if links_only else await qr_bytes_with_fallback(link, db)
             if qr_bytes:
                 sent = await tg_send_photo(bot_token, user_tg_id, qr_bytes, "config_qr.png", caption, parse_mode="HTML",
                                            reply_markup=home_markup if not extras else None)
@@ -167,24 +187,10 @@ async def deliver_config_to_user_web(
             await _send_html(extra, reply_markup=home_markup if e_i == len(extras) - 1 else None)
 
         if db is not None:
-            try:
-                files = await delivery_extras.collect_vpn_files(db, link)
-                if files:
-                    await tg_send(bot_token, user_tg_id, "📎 فایل‌های اتصال این سرویس (WireGuard / OpenVPN):")
-                    for f in files:
-                        await tg_send_doc(bot_token, user_tg_id, f["content"], f["filename"], f["label"][:200])
-            except Exception:
-                pass
+            await _send_vpn_files_web(db, link, bot_token, user_tg_id, order_id)
 
     for owner_link in await asyncio.to_thread(delivery_extras.owner_links_for_files, db, order_id, links):
-        try:
-            files = await delivery_extras.collect_vpn_files(db, owner_link)
-            if files:
-                await tg_send(bot_token, user_tg_id, "📎 فایل‌های اتصال این سرویس (WireGuard / OpenVPN):")
-                for f in files:
-                    await tg_send_doc(bot_token, user_tg_id, f["content"], f["filename"], f["label"][:200])
-        except Exception:
-            pass
+        await _send_vpn_files_web(db, owner_link, bot_token, user_tg_id, order_id)
 
     if final_price is not None:
         await tg_send(bot_token, user_tg_id, build_summary_text(final_price, total))

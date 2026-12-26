@@ -110,7 +110,7 @@ from panel_providers import (
     parse_xui_inbound_ids,
 )
 from renewal_reminders import STATUS_KEY_LAST_RUN, STATUS_KEY_LAST_DATE_SENT, STATUS_KEY_LAST_VOLUME_SENT
-from backup import create_backup, restore_backup, is_valid_sqlite_db
+from backup import create_backup, restore_backup, is_valid_sqlite_db, telegram_parts
 import account_naming
 import exchange_rate
 import geo_scan
@@ -3100,7 +3100,10 @@ async def api_backup_create(admin=Depends(require_permission("backup"))):
 
     sent, failed = 0, 0
     for admin_tg_id in (await asyncio.to_thread(db.list_admins)):
-        ok = await tg_send_document(_bot_token(), admin_tg_id, backup_path, caption)
+        with telegram_parts(backup_path) as parts:
+            ok = True
+            for part, note in parts:
+                ok = ok and await tg_send_document(_bot_token(), admin_tg_id, part, caption + note)
         sent += 1 if ok else 0
         failed += 0 if ok else 1
 
@@ -9165,6 +9168,7 @@ class PanelServerUpdateBody(BaseModel):
     api_password: Optional[str] = None
     xui_inbound_ids: Optional[List[int]] = None
     xui_sub_base_url: Optional[str] = None
+    wui_send_zip: Optional[bool] = None
 
 
 PANEL_ONHOLD_TYPES = {"marzban", "pasarguard", "rebecca", "marzneshin", "3xui", "threexui"}
@@ -9825,6 +9829,15 @@ def api_toggle_panel_server_usage(server_id: int, kind: str, admin=Depends(requi
     return {"ok": True}
 
 
+def _panel_saved_response(server):
+    result = {"ok": True}
+    if server["panel_type"] == "wui":
+        # Echo the persisted state, including edits from a different admin session.
+        saved = _panel_server_or_404(server["id"])
+        result["wui_send_zip"] = bool(int(_row_get(saved, "wui_send_zip", 0) or 0))
+    return result
+
+
 @app.put("/api/panel-servers/{server_id}")
 async def api_update_panel_server(server_id: int, body: PanelServerUpdateBody, admin=Depends(require_permission("panels")), _fa=Depends(require_full_access_tenant)):
     server = db.get_panel_server(server_id)
@@ -9833,12 +9846,17 @@ async def api_update_panel_server(server_id: int, body: PanelServerUpdateBody, a
     fields = {k: v for k, v in body.dict().items() if v is not None}
     if server["panel_type"] in SINGLE_INBOUND_PANEL_TYPES and len(fields.get("xui_inbound_ids") or []) > 1:
         raise HTTPException(400, tr("برای این نوع پنل فقط یک inbound قابل انتخاب است."))
+    if "wui_send_zip" in fields:
+        if server["panel_type"] == "wui":
+            fields["wui_send_zip"] = int(body.wui_send_zip)
+        else:
+            fields.pop("wui_send_zip")
     if "xui_inbound_ids" in fields:
         fields["xui_inbound_ids"] = json.dumps(fields["xui_inbound_ids"])
     if fields:
         db.update_panel_server(server_id, **fields)
     db.log_admin_action(admin["id"], "panel_update", str(server_id), "panel", server_id)
-    return {"ok": True}
+    return _panel_saved_response(server)
 
 
 @app.delete("/api/panel-servers/{server_id}")
@@ -9997,7 +10015,7 @@ async def api_panel_server_advanced_update(server_id: int, body: PanelServerAdva
         raise HTTPException(400, tr("تغییری ارسال نشد."))
     await asyncio.to_thread(lambda: db.update_panel_server(server_id, **fields))
     db.log_admin_action(admin["id"], "panel_advanced_update", f"سرور #{server_id} | " + ", ".join(notes) + " (پنل وب)", "panel", server_id)
-    return {"ok": True}
+    return await asyncio.to_thread(_panel_saved_response, server)
 
 
 @app.put("/api/panel-servers/{server_id}/naming")
