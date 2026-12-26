@@ -11432,6 +11432,14 @@ function openPanelCategoriesModal(pcats) {
   });
 }
 
+function syncWuiZip(box, panel, payload, saved) {
+  if (!box) return;
+  if (typeof saved.wui_send_zip !== 'boolean') throw new Error('وضعیت ارسال ZIP از سرور دریافت نشد. صفحه را تازه کنید.');
+  panel.wui_send_zip = box.checked = saved.wui_send_zip;
+  if ('wui_send_zip' in payload && payload.wui_send_zip !== saved.wui_send_zip)
+    throw new Error('وضعیت ارسال ZIP تغییر کرده است. لطفاً دوباره بررسی کنید.');
+}
+
 function openPanelEditModal(server) {
   openModal('ویرایش پنل', `
     <div class="form-grid">
@@ -11444,22 +11452,27 @@ function openPanelEditModal(server) {
       ${PANEL_SUB_BASE_URL_TYPES.includes(server.panel_type) ? `
         <input class="input" id="pe-suburl" placeholder="لینک Subscription" value="${esc(server.xui_sub_base_url || '')}" style="direction:ltr;text-align:left">
       ` : ''}
-      ${server.panel_type === 'wui' ? `<label style="display:flex;gap:8px;align-items:center;font-size:13px"><input type="checkbox" id="pe-wui-zip" ${server.wui_send_zip ? 'checked' : ''}> 📦 ارسال فایل ZIP (خاموش = فایل‌ها استخراج و جدا ارسال می‌شوند)</label>` : ''}
+      ${server.panel_type === 'wui' ? `<label style="display:flex;gap:8px;align-items:center;font-size:13px"><input type="checkbox" id="pe-wui-zip" ${server.wui_send_zip ? 'checked' : ''}> 📦 ارسال فایل ZIP (روشن = لینک‌ها همراه یک ZIP، خاموش = فقط لینک‌ها بدون فایل)</label>` : ''}
       <button class="btn btn-primary" id="pe-save">ذخیره</button>
     </div>`, (body, close) => {
-    $('#pe-save', body).addEventListener('click', async () => {
+    $('#pe-save', body).addEventListener('click', async e => {
+      const btn = e.currentTarget;
       const payload = { name: $('#pe-name', body).value.trim(), api_url: $('#pe-url', body).value.trim() };
       const user = $('#pe-user', body).value.trim(), pass = $('#pe-pass', body).value.trim();
       if (user) payload.api_username = user;
       if (pass) payload.api_password = pass;
       const suburlInp = $('#pe-suburl', body);
       if (suburlInp && suburlInp.value.trim()) payload.xui_sub_base_url = suburlInp.value.trim();
+      const zipBox = $('#pe-wui-zip', body);
+      if (zipBox && zipBox.checked !== !!server.wui_send_zip) payload.wui_send_zip = zipBox.checked;
+      btn.disabled = true;
+      if (zipBox) zipBox.disabled = true;
       try {
-        await apiPut(`/panel-servers/${server.id}`, payload);
-        const zipBox = $('#pe-wui-zip', body);
-        if (zipBox) await apiPut(`/panel-servers/${server.id}/advanced`, { wui_send_zip: zipBox.checked });
+        const saved = await apiPut(`/panel-servers/${server.id}`, payload);
+        syncWuiZip(zipBox, server, payload, saved);
         toast('پنل ویرایش شد.'); close(); renderPanels();
       } catch (e) { handleErr(e); }
+      finally { btn.disabled = false; if (zipBox) zipBox.disabled = false; }
     });
   });
 }
@@ -11539,7 +11552,7 @@ async function openPanelAdvancedModal(serverId) {
         ${chk('pa-buy', '🛒 خرید جدید روی این پنل (خاموش = فروش اشتراک جدید بسته می‌شود)', s.allow_buy)}
         ${chk('pa-renew', '🔄 تمدید سرویس‌های این پنل (خاموش = تمدید بسته می‌شود)', s.allow_renew)}
         ${chk('pa-single', '📋 دکمه «کانفیگ‌های تکی» برای سرویس‌های این پنل', s.allow_single_config)}
-        ${s.is_wui ? chk('pa-wui-zip', '📦 ارسال فایل ZIP (روشن = ربات زیپ کانفیگ‌ها را همان‌طور که هست می‌فرستد؛ خاموش = فایل‌ها را از زیپ بیرون می‌آورد و جدا برای کاربر می‌فرستد)', s.wui_send_zip) : ''}
+        ${s.is_wui ? chk('pa-wui-zip', '📦 ارسال فایل ZIP (روشن = لینک‌ها همراه یک ZIP، خاموش = فقط لینک‌ها بدون فایل)', s.wui_send_zip) : ''}
         ${chk('pa-dsub', '🔗 لینک ساب اختصاصی برای این پنل', s.dsub_enabled, s.dsub_required ? 'disabled' : '')}
         <div style="font-size:11px;opacity:.65">${s.dsub_required ? 'این نوع پنل بدون ساب اختصاصی کار نمی‌کند؛ همیشه روشن است.' : 'با خاموش‌بودن، سرویس‌های تک‌پنلی این پنل لینک خود پنل را می‌گیرند و این پنل در محصول چندپنلی/نودی/ترکیبی و Pay As You Go قابل استفاده نیست.'}</div>
         ${chk('pa-onhold', '⏱ انقضا از اولین اتصال (On-hold)', s.start_on_first_use, s.onhold_supported ? '' : 'disabled')}
@@ -11593,13 +11606,18 @@ async function openPanelAdvancedModal(serverId) {
         transfer_price: Number($('#pa-price', body).value || 0),
         socks_proxy: $('#pa-socks', body).value.trim(),
       };
-      if (s.is_wui) payload.wui_send_zip = $('#pa-wui-zip', body).checked;
+      const zipBox = $('#pa-wui-zip', body);
+      if (zipBox && zipBox.checked !== !!s.wui_send_zip) payload.wui_send_zip = zipBox.checked;
       if (s.onhold_supported) payload.start_on_first_use = $('#pa-onhold', body).checked;
       if (max > 0) payload.max_services = max; else payload.clear_max_services = true;
       btn.disabled = true;
-      try { await apiPut(`/panel-servers/${serverId}/advanced`, payload); toast('تنظیمات ذخیره شد.'); refreshList(); }
-      catch (err) { handleErr(err); }
-      finally { btn.disabled = false; }
+      if (zipBox) zipBox.disabled = true;
+      try {
+        const saved = await apiPut(`/panel-servers/${serverId}/advanced`, payload);
+        syncWuiZip(zipBox, s, payload, saved);
+        toast('تنظیمات ذخیره شد.'); refreshList();
+      } catch (err) { handleErr(err); }
+      finally { btn.disabled = false; if (zipBox) zipBox.disabled = false; }
     });
 
     const modes = nm.modes || [];
