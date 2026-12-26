@@ -90,6 +90,8 @@ async def main():
     try:
         await manager.start_bot(BOT_TOKEN, DB_PATH, OWNER_ID, is_main_bot=True)
         logger.info("بات اصلی راه‌اندازی شد.")
+        import donate_guard
+        donate_task = asyncio.create_task(donate_guard.watch(BOT_TOKEN, OWNER_ID))
     except Exception:
         logger.exception("راه‌اندازی بات اصلی ناموفق بود.")
 

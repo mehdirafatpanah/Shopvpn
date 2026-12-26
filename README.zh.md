@@ -792,7 +792,7 @@ Shopvpn/
 
 ### 📦 源代码提供与新许可证
 
-ShopVPN 现采用 **ShopVPN Source-Available Network Copyleft License 1.0**（见[许可证](#contributing)一节）。为满足其第 6 条，用户可向机器人发送 `/source`，并在小程序和网页商店中看到“Source code & License”链接（`/source`）。如果您运行修改版，请设置 `SHOPVPN_SOURCE_URL`。
+ShopVPN 现采用 **ShopVPN Source-Available Network Copyleft License 1.1**（见[许可证](#contributing)一节）。为满足其第 6 条，用户可向机器人发送 `/source`，并在小程序和网页商店中看到“Source code & License”链接（`/source`）。如果您运行修改版，请设置 `SHOPVPN_SOURCE_URL`。
 
 ### 🧾 AI 假/重复回单检测
 
@@ -1142,7 +1142,7 @@ ShopVPN 现采用 **ShopVPN Source-Available Network Copyleft License 1.0**（�
 
 ### 📄 许可证
 
-本项目基于 **ShopVPN Source-Available Network Copyleft License 1.0** 发布（完整文本：[LICENSE](LICENSE)；波斯语非官方摘要：[LICENSE.fa.md](LICENSE.fa.md)）。
+本项目基于 **ShopVPN Source-Available Network Copyleft License 1.1** 发布（完整文本：[LICENSE](LICENSE)；波斯语非官方摘要：[LICENSE.fa.md](LICENSE.fa.md)）。
 
 | | |
 |---|---|

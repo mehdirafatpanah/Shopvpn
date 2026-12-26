@@ -792,7 +792,7 @@ Shopvpn/
 
 ### 📦 Предложение исходного кода и новая лицензия
 
-ShopVPN теперь распространяется под **ShopVPN Source-Available Network Copyleft License 1.0** (см. раздел [Лицензия](#contributing)). Для выполнения её §6 пользователи могут отправить боту `/source`, а в мини-приложении и веб-магазине есть ссылка «Source code & License» (`/source`). Если вы запускаете изменённую версию, задайте `SHOPVPN_SOURCE_URL`.
+ShopVPN теперь распространяется под **ShopVPN Source-Available Network Copyleft License 1.1** (см. раздел [Лицензия](#contributing)). Для выполнения её §6 пользователи могут отправить боту `/source`, а в мини-приложении и веб-магазине есть ссылка «Source code & License» (`/source`). Если вы запускаете изменённую версию, задайте `SHOPVPN_SOURCE_URL`.
 
 ### 🧾 ИИ-проверка поддельных и повторных чеков
 
@@ -1142,7 +1142,7 @@ ShopVPN теперь распространяется под **ShopVPN Source-Av
 
 ### 📄 Лицензия
 
-Проект распространяется под лицензией **ShopVPN Source-Available Network Copyleft License 1.0** (полный текст: [LICENSE](LICENSE); неофициальное краткое изложение на персидском: [LICENSE.fa.md](LICENSE.fa.md)).
+Проект распространяется под лицензией **ShopVPN Source-Available Network Copyleft License 1.1** (полный текст: [LICENSE](LICENSE); неофициальное краткое изложение на персидском: [LICENSE.fa.md](LICENSE.fa.md)).
 
 | | |
 |---|---|

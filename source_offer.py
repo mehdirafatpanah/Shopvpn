@@ -10,7 +10,7 @@ import html
 import os
 
 OFFICIAL_REPO = "https://github.com/mehdirafatpanah/Shopvpn"
-LICENSE_NAME = "ShopVPN Source-Available Network Copyleft License 1.0"
+LICENSE_NAME = "ShopVPN Source-Available Network Copyleft License 1.1"
 
 
 def source_url() -> str:

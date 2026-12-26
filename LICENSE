@@ -1,5 +1,5 @@
 SHOPVPN SOURCE-AVAILABLE NETWORK COPYLEFT LICENSE
-Version 1.0, 16 November 2026
+Version 1.1, 26 December 2026
 
 Copyright (c) Mehdi Rafatpanah. All rights reserved.
 
@@ -31,7 +31,7 @@ license. Unlike the AGPL, it does not grant general commercial rights.
 
   0. Definitions.
 
-  "This License" means this document, version 1.0.
+  "This License" means this document, version 1.1.
 
   "The Software" means ShopVPN, every file the author distributes under this
 License, and every work based on it.
@@ -68,6 +68,13 @@ VPN, proxy, tunnel, SSH or similar access in the form of configurations,
 links, subscriptions, accounts or credentials (including top-ups, renewals and
 extra traffic or time for them), where the thing delivered is the access and
 not the Software.
+
+  "Donation Feature" means the Software's built-in means of supporting the
+Author: its menu buttons, floating buttons, screens, progress bar, donation
+addresses, the donation data it reads from the Author's official repository,
+and all code, interface and configuration that make these work (including
+donate.py, admin_donate.py, donate.json and their counterparts in the bot, the
+admin web panel and the mini app).
 
   "Ownership Marker" means any visible or hidden identifier, string, comment,
 signature, token, hash, fingerprint or invisible character placed in the
@@ -195,6 +202,39 @@ keep these, unmodified, wherever the Software already shows them:
     e) The "About" and "Source code" information that the Software shows to
        users, including the link to the Author's repository.
 
+    f) The Donation Feature, complete and working, in every place where the
+       Software offers it. In every Conveyed or running copy, Modified or
+       not, you must not:
+
+         i)   remove, disable, hide, comment out or bypass it, in whole or in
+              part, including by a setting, environment variable, build step,
+              database change, patch, plug-in, proxy, firewall rule, injected
+              style or script;
+         ii)  replace or add to the donation addresses, or redirect the
+              donation data to any source other than the Author's;
+         iii) alter the goal, the amounts, the progress shown or the texts, or
+              add your own or a third party's donation request to it;
+         iv)  make it less visible or harder to reach than in the Author's
+              official release, or move it to where the administrators who
+              saw it can no longer see it.
+
+       Using a close button that the Software itself provides is not a breach.
+       This clause does not require anybody to donate, and does not require
+       showing the Donation Feature to anyone the Author's official release
+       does not show it to (such as your end customers). If you rewrite or
+       replace a part of the Software that contains the Donation Feature, your
+       version must provide it with the same visibility and function.
+
+    g) The donation integrity check (donate_guard.py, its test, its warning
+       and the call that runs it). You must not remove, disable, silence or
+       weaken it, or change what it expects so that an altered Donation
+       Feature passes.
+
+    h) In every public fork or other Conveyed copy, the README must state
+       that the project is based on ShopVPN, link to the Author's repository
+       and keep the Author's donation addresses. Updating, merging or
+       rebasing does not excuse dropping any of this.
+
   9. Ownership Markers and Anti-Circumvention.
 
   You must not remove, alter, obscure, disable or circumvent any Ownership
@@ -206,6 +246,14 @@ suggest that you are the author of the Software or of any part of it that you
 did not write, and you must not use the Author's name, Telegram accounts,
 channel names or logos to suggest that the Author endorses you or your
 service.
+
+  For breaches of Sections 8(f), 8(g) or 8(h), the 30 days in Section 12 are
+reduced to 7 days, and reinstatement is available only once.
+
+  The Donation Feature is a condition of every permission in this License,
+including Section 2. Breaching Section 8(f) ends your licenses under Section
+12, and publishing patches, scripts or instructions whose purpose is to remove
+or bypass the Donation Feature is itself a breach.
 
   Where the Software uses Ownership Markers, or any technical measure, to detect
 unlicensed use, you must not build tools to defeat that detection. The Author
@@ -251,7 +299,7 @@ received copies from you and who is not violating this License themselves.
 allows, including injunctions, damages, takedown notices (such as DMCA and
 similar notices to hosting providers, code-hosting platforms and messenger
 platforms), and recovery of profits made from a breach. You agree that
-breaching Sections 3, 7 or 9 may cause the Author harm that money cannot fully
+breaching Sections 3, 7, 8(f), 8(g), 8(h) or 9 may cause the Author harm that money cannot fully
 repair, and that the Author may seek an injunction without having to prove
 actual damages, as far as the law allows.
 
@@ -275,7 +323,8 @@ the recipient's exercise of the rights granted here (apart from what Section
 
   16. Earlier Copies and Versions.
 
-  Copies of the Software that were obtained under the MIT License remain under
+  Copies obtained under version 1.0 of this License may still be used under
+version 1.0, for those copies only. Copies of the Software that were obtained under the MIT License remain under
 the MIT License for those copies only. Copies obtained under the PolyForm
 Noncommercial License 1.0.0 with the earlier Additional Terms remain under
 those terms for those copies, but their holders may choose to use them under
@@ -333,6 +382,6 @@ right does not clearly cover.
 add a line to your own files such as
 
     Modified by <name> on <date>. Licensed under the ShopVPN
-    Source-Available Network Copyleft License 1.0.
+    Source-Available Network Copyleft License 1.1.
 
 and publish your Corresponding Source as Section 6 describes.

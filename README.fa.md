@@ -853,7 +853,7 @@ bash <(curl -fsSL https://raw.githubusercontent.com/mehdirafatpanah/Shopvpn/main
 
 ### 📦 پیشنهاد سورس‌کد و لایسنس جدید
 
-ShopVPN حالا تحت **ShopVPN Source-Available Network Copyleft License 1.0** است (بخش [مجوز](#contributing) را ببینید). برای رعایت بند ۶ آن، کاربران می‌توانند دستور `/source` را به ربات بفرستند و در مینی‌اپ و فروشگاه وب لینک «Source code & License» (`/source`) را ببینند. اگر نسخه‌ی تغییرداده‌شده اجرا می‌کنید، `SHOPVPN_SOURCE_URL` را تنظیم کنید.
+ShopVPN حالا تحت **ShopVPN Source-Available Network Copyleft License 1.1** است (بخش [مجوز](#contributing) را ببینید). برای رعایت بند ۶ آن، کاربران می‌توانند دستور `/source` را به ربات بفرستند و در مینی‌اپ و فروشگاه وب لینک «Source code & License» (`/source`) را ببینند. اگر نسخه‌ی تغییرداده‌شده اجرا می‌کنید، `SHOPVPN_SOURCE_URL` را تنظیم کنید.
 
 ### 🧾 تشخیص رسید جعلی/تکراری با هوش مصنوعی
 
@@ -1191,7 +1191,7 @@ ShopVPN حالا تحت **ShopVPN Source-Available Network Copyleft License 1.0*
 
 ## 📄 مجوز
 
-این پروژه تحت **ShopVPN Source-Available Network Copyleft License 1.0** منتشر شده است (متن کامل: [LICENSE](LICENSE)؛ خلاصه‌ی فارسی غیررسمی: [LICENSE.fa.md](LICENSE.fa.md)).
+این پروژه تحت **ShopVPN Source-Available Network Copyleft License 1.1** منتشر شده است (متن کامل: [LICENSE](LICENSE)؛ خلاصه‌ی فارسی غیررسمی: [LICENSE.fa.md](LICENSE.fa.md)).
 
 | | |
 |---|---|

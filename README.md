@@ -829,7 +829,7 @@ Expiry reminders now carry a one-tap button: **full renewal** for panel services
 
 ### 📦 Source-Code Offer and the New License
 
-ShopVPN is now under the **ShopVPN Source-Available Network Copyleft License 1.0** (see [License](#contributing)). To satisfy its §6, users can send `/source` to the bot and see a "Source code & License" link in the mini app and the web store (`/source`). Set `SHOPVPN_SOURCE_URL` if you run a modified version.
+ShopVPN is now under the **ShopVPN Source-Available Network Copyleft License 1.1** (see [License](#contributing)). To satisfy its §6, users can send `/source` to the bot and see a "Source code & License" link in the mini app and the web store (`/source`). Set `SHOPVPN_SOURCE_URL` if you run a modified version.
 
 ### 🧾 AI Fake/Duplicate Receipt Detection
 
@@ -1178,7 +1178,7 @@ Before opening a pull request:
 
 ### 📄 License
 
-This project is released under the **ShopVPN Source-Available Network Copyleft License 1.0** (see [LICENSE](LICENSE) and [LICENSE.fa.md](LICENSE.fa.md) for the Persian summary).
+This project is released under the **ShopVPN Source-Available Network Copyleft License 1.1** (see [LICENSE](LICENSE) and [LICENSE.fa.md](LICENSE.fa.md) for the Persian summary).
 
 | | |
 |---|---|
