@@ -2,6 +2,7 @@
 #‍​‌‌​​​‌‌​‌‌​​‌​‌​‌‌​‌‌​​​‌‌​​‌​‌​‌‌​‌‌‌​​‌‌​‌‌‌‌​‌‌‌​​‌​‍
 from .constants import *
 from .constants import _wallet_tag
+import refund_policy
 
 _SSH_PROTOCOL_ORDER = ("ssh", "openvpn", "wireguard")
 
@@ -544,6 +545,9 @@ class CatalogMixin:
                     "UPDATE products SET " + ", ".join(f"{k}=?" for k in RULE_KEYS) + " WHERE id=?",
                     [rules[k] for k in RULE_KEYS] + [product_id],
                 )
+                if "refund_policy" in renew_rules:
+                    conn.execute("UPDATE products SET refund_policy=? WHERE id=?",
+                                 (refund_policy.dumps(renew_rules["refund_policy"]), product_id))
             position = 0
             for kind, ids in (("panel", extra_panel_ids), ("ssh", extra_ssh_node_ids)):
                 seen = set()
@@ -841,6 +845,9 @@ class CatalogMixin:
                 "UPDATE products SET " + ", ".join(f"{k}=?" for k in RULE_KEYS) + " WHERE id=?",
                 [final[k] for k in RULE_KEYS] + [product_id],
             )
+            if "refund_policy" in (rules or {}):
+                conn.execute("UPDATE products SET refund_policy=? WHERE id=?",
+                             (refund_policy.dumps(rules["refund_policy"]), product_id))
             return final
 
     def set_product_user_limit(self, product_id: int, extra_user_price: int, max_users: int,
@@ -1590,7 +1597,17 @@ class CatalogMixin:
             if not row:
                 return None
             order_id = row["order_id"]
-            conn.execute("DELETE FROM custom_configs WHERE id=?", (custom_config_id,))
+            if not conn.execute("DELETE FROM custom_configs WHERE id=?", (custom_config_id,)).rowcount:
+                return None
+            if row["refund_policy"]:
+                sid = f"custom_config:{int(custom_config_id)}"
+                conn.execute(
+                    "INSERT OR REPLACE INTO quota_pool_adjustments (pool_id,service_kind,service_id,used_bytes) "
+                    "SELECT m.pool_id, m.service_kind, m.service_id, COALESCE(s.used_bytes,0) FROM quota_pool_members m "
+                    "LEFT JOIN usage_snapshots s ON s.service_kind=m.service_kind AND s.service_id=m.service_id "
+                    "WHERE m.service_kind='vpn' AND m.service_id=?", (sid,),
+                )
+                conn.execute("DELETE FROM quota_pool_members WHERE service_kind='vpn' AND service_id=?", (sid,))
             if refund_amount and refund_amount > 0:
                 with _wallet_tag(conn, user_tg_id, "service_refund", f"بازگشت وجه حذف سرویس {row['username']}"):
                     conn.execute(
@@ -1903,6 +1920,8 @@ class CatalogMixin:
                  json.dumps(panel_target_config, ensure_ascii=False) if panel_target_config else None),
             )
             new_id = cur.lastrowid
+        if order_id and source not in ("test", "reseller"):
+            self.snapshot_refund_policy(new_id, order_id)
         self.add_custom_config_history(new_id, "purchase", f"{volume_gb} گیگ / {duration_days} روز")
         if order_id:
             try:
@@ -1912,6 +1931,58 @@ class CatalogMixin:
                 logging.getLogger("catalog").exception("gift attach failed for order %s", order_id)
         return new_id
 
+
+    def product_refund_policy(self, product):
+        """سیاست مرجوعی محصول خودکار (تک‌پنلی، چندپنلی، نودی و ترکیبی)."""
+        if not product or not product["is_auto_provision"]:
+            return None
+        return refund_policy.normalize(product["refund_policy"])
+
+    def set_product_refund_policy(self, product_id: int, policy) -> None:
+        with self._get_conn() as conn:
+            conn.execute("UPDATE products SET refund_policy=? WHERE id=?", (refund_policy.dumps(policy), product_id))
+
+    def snapshot_refund_policy(self, custom_config_id: int, order_id: int) -> None:
+        """شرایط مرجوعیِ لحظه‌ی خرید روی سرویس ثبت می‌شود تا تغییر بعدی محصول روی آن اثر نگذارد."""
+        with self._get_conn() as conn:
+            order = conn.execute("SELECT product_id FROM orders WHERE id=?", (order_id,)).fetchone()
+        product = self.get_product(order["product_id"]) if order and order["product_id"] else None
+        policy = self.product_refund_policy(product)
+        if policy:
+            with self._get_conn() as conn:
+                conn.execute("UPDATE custom_configs SET refund_policy=? WHERE id=?",
+                             (refund_policy.dumps(policy), custom_config_id))
+
+    def snapshot_node_refund_policy(self, subscription_id: int, product_id: int) -> None:
+        policy = self.product_refund_policy(self.get_product(product_id))
+        if policy:
+            with self._get_conn() as conn:
+                conn.execute("UPDATE node_subscriptions SET refund_policy=? WHERE id=?",
+                             (refund_policy.dumps(policy), int(subscription_id)))
+
+    def close_node_subscription(self, subscription_id: int, user_tg_id: int, refund_amount: int = 0) -> bool:
+        """بستن اتمیک اشتراک نودی و واریز مبلغ مرجوعی؛ بار دوم False می‌دهد."""
+        with self._get_conn() as conn:
+            row = conn.execute(
+                "SELECT * FROM node_subscriptions WHERE id=? AND user_id=?", (int(subscription_id), user_tg_id)
+            ).fetchone()
+            if not row or not conn.execute(
+                "UPDATE node_subscriptions SET status='deleted', token=NULL WHERE id=? AND status='active'",
+                (int(subscription_id),),
+            ).rowcount:
+                return False
+            if refund_amount > 0:
+                with _wallet_tag(conn, user_tg_id, "service_refund",
+                                 f"بازگشت وجه حذف سرویس {row['display_name']}"):
+                    conn.execute(
+                        "UPDATE users SET referral_credit = MAX(COALESCE(referral_credit,0) + ?, MIN(COALESCE(referral_credit,0), 0)) "
+                        "WHERE telegram_id=?", (int(refund_amount), user_tg_id),
+                    )
+            if row["order_id"] and not conn.execute(
+                "SELECT 1 FROM node_subscriptions WHERE order_id=? AND status='active'", (row["order_id"],)
+            ).fetchone():
+                conn.execute("UPDATE orders SET user_deleted=1 WHERE id=? AND user_id=?", (row["order_id"], user_tg_id))
+            return True
 
     def list_doctordns_configs(self) -> list:
         with self._get_conn() as conn:

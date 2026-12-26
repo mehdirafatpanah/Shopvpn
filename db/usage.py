@@ -176,7 +176,10 @@ class UsageMixin:
                 (int(user_id), int(order_id) if order_id else None, int(product_id) if product_id else None,
                  int(quota_pool_id) if quota_pool_id else None, str(display_name or ""), float(volume_gb or 0),
                  float(duration_days or 0), expires_at))
-            return int(cur.lastrowid)
+            subscription_id = int(cur.lastrowid)
+        if order_id and product_id:
+            self.snapshot_node_refund_policy(subscription_id, int(product_id))
+        return subscription_id
 
     def link_ssh_account_to_node_subscription(self, account_id: str, subscription_id: int) -> bool:
         with self._get_conn() as conn:
@@ -301,7 +304,7 @@ class UsageMixin:
         where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
         with self._get_conn() as conn:
             rows = conn.execute(
-                "SELECT a.id,a.node_id,a.user_id,a.quota_pool_id,a.account_id,a.username,a.host,a.port,a.protocol,a.status,a.expires_at,a.created_at,a.updated_at,a.node_subscription_id,n.name AS node_name,n.node_type FROM ssh_accounts a "
+                "SELECT a.id,a.node_id,a.user_id,a.quota_pool_id,a.account_id,a.username,a.host,a.port,a.protocol,a.status,a.expires_at,a.created_at,a.updated_at,a.node_subscription_id,a.custom_config_id,n.name AS node_name,n.node_type FROM ssh_accounts a "
                 "JOIN ssh_nodes n ON n.id=a.node_id" + where + " ORDER BY a.id DESC", params
             ).fetchall()
             return [dict(r) for r in rows]

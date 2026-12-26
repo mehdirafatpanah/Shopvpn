@@ -26,6 +26,8 @@ from .user_groups import UserGroupsMixin
 from .subscriptions import SubscriptionsMixin
 from .catalog import CatalogMixin
 from .orders import OrdersMixin
+from .cart import CartMixin
+from .purchase_intents import PurchaseIntentMixin
 from .payments import PaymentsMixin
 from .panels import PanelsMixin
 #‍​‌‌​​​‌‌​‌‌​​‌​‌​‌‌​‌‌​​​‌‌​​‌​‌​‌‌​‌‌‌​​‌‌​‌‌‌‌​‌‌‌​​‌​‍
@@ -52,6 +54,8 @@ class Database(
     SubscriptionsMixin,
     CatalogMixin,
     OrdersMixin,
+    CartMixin,
+    PurchaseIntentMixin,
     PaymentsMixin,
     PanelsMixin,
     TicketsMixin,

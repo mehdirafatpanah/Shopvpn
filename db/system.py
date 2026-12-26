@@ -999,6 +999,62 @@ class SystemMixin:
         return {"eligible": True, "reason": "", "paid": paid, "window_hours": window, "volume_gb": int(cc["volume_gb"])}
 
 
+    def get_product_refund_base(self, custom_config_id: int, user_tg_id: int) -> dict:
+        """پایه‌ی مرجوعی سرویسِ خریده‌شده از محصول: مبلغ پرداختی هر واحد و سالم بودن سرویس."""
+        none = {"eligible": False, "reason": "", "paid": 0}
+        with self._get_conn() as conn:
+            cc = conn.execute(
+                "SELECT * FROM custom_configs WHERE id=? AND user_id=?", (custom_config_id, user_tg_id)
+            ).fetchone()
+            if not cc or not cc["order_id"]:
+                return none
+            order = conn.execute(
+                "SELECT * FROM orders WHERE id=? AND user_id=? AND status='approved'", (cc["order_id"], user_tg_id)
+            ).fetchone()
+            if not order:
+                return none
+            paid = max(int(order["base_price"] or 0) - int(order["discount_amount"] or 0), 0)
+            paid //= max(int(order["quantity"] or 1), 1)
+            if paid <= 0:
+                return none
+            altered = conn.execute(
+                "SELECT 1 FROM custom_config_history WHERE custom_config_id=? "
+                "AND event_type IN ('renewal','gift','transfer') LIMIT 1", (custom_config_id,)
+            ).fetchone() or conn.execute(
+                "SELECT 1 FROM location_change_log WHERE custom_config_id=? LIMIT 1", (custom_config_id,)
+            ).fetchone() or conn.execute(
+                "SELECT 1 FROM orders WHERE is_renewal=1 AND status='approved' AND renewal_target_kind='custom' "
+                "AND renewal_target_id=? LIMIT 1", (custom_config_id,)
+            ).fetchone()
+        if altered:
+            return {**none, "reason": "altered", "paid": paid}
+        return {"eligible": True, "reason": "", "paid": paid}
+
+
+    def get_node_refund_base(self, subscription_id: int, user_tg_id: int) -> dict:
+        """پایه‌ی مرجوعی اشتراک نودی: مبلغ پرداختی هر واحد و سالم بودن سرویس."""
+        none = {"eligible": False, "reason": "", "paid": 0}
+        with self._get_conn() as conn:
+            row = conn.execute(
+                "SELECT o.base_price, o.discount_amount, o.quantity FROM node_subscriptions n "
+                "JOIN orders o ON o.id=n.order_id AND o.user_id=n.user_id AND o.status='approved' "
+                "WHERE n.id=? AND n.user_id=? AND n.status='active'", (int(subscription_id), user_tg_id)
+            ).fetchone()
+            if not row:
+                return none
+            paid = max(int(row["base_price"] or 0) - int(row["discount_amount"] or 0), 0)
+            paid //= max(int(row["quantity"] or 1), 1)
+            if paid <= 0:
+                return none
+            renewed = conn.execute(
+                "SELECT 1 FROM orders WHERE is_renewal=1 AND status='approved' AND renewal_target_kind='node' "
+                "AND renewal_target_id=? LIMIT 1", (int(subscription_id),)
+            ).fetchone()
+        if renewed:
+            return {**none, "reason": "altered", "paid": paid}
+        return {"eligible": True, "reason": "", "paid": paid}
+
+
     def get_daily_report_extras(self, day: str) -> dict:
         now = datetime.utcnow().isoformat()
         with self._get_conn() as conn:

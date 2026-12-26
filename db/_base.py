@@ -1753,6 +1753,21 @@ class DatabaseBase:
 
             self._migrate_columns(conn)
 
+            c.execute("CREATE TABLE IF NOT EXISTS cart_items (id INTEGER PRIMARY KEY AUTOINCREMENT, "
+                      "user_id INTEGER NOT NULL, product_id INTEGER NOT NULL, quantity INTEGER NOT NULL, "
+                      "UNIQUE(user_id, product_id))")
+            c.execute("CREATE TABLE IF NOT EXISTS order_cart_items (id INTEGER PRIMARY KEY AUTOINCREMENT, "
+                      "order_id INTEGER NOT NULL, product_id INTEGER NOT NULL, quantity INTEGER NOT NULL, "
+                      "base_price INTEGER NOT NULL, tier_discount INTEGER NOT NULL DEFAULT 0, "
+                      "discount_amount INTEGER NOT NULL DEFAULT 0, user_limit INTEGER)")
+            for table, column, ddl in (("cart_items", "config_name", "TEXT"), ("cart_items", "users", "INTEGER"),
+                                       ("order_cart_items", "config_name", "TEXT")):
+                if not self._column_exists(conn, table, column):
+                    c.execute(f"ALTER TABLE {table} ADD COLUMN {column} {ddl}")
+            from .purchase_intents import SCHEMA as INTENT_SCHEMA
+            for statement in INTENT_SCHEMA:
+                c.execute(statement)
+
             # Keep a manifest row for every known language. The manifest is the
             # versioned source-of-truth for automatic translation synchronization.
             for _code in LANGUAGE_CATALOG:
@@ -2156,6 +2171,10 @@ class DatabaseBase:
             ("discount_codes", "product_ids", "TEXT"),
             ("discount_codes", "auto_disabled", "INTEGER DEFAULT 0"),
             ("products", "duration_days", "INTEGER DEFAULT 30"),
+            ("products", "refund_policy", "TEXT"),
+            ("custom_configs", "refund_policy", "TEXT"),
+            ("node_subscriptions", "refund_policy", "TEXT"),
+            ("ssh_accounts", "delete_pending", "INTEGER DEFAULT 0"),
             ("users", "test_limit_override", "INTEGER"),
             ("welcome_gift_queue", "result_json", "TEXT"),
             ("welcome_gift_queue", "option_id", "INTEGER"),
@@ -2386,6 +2405,9 @@ class DatabaseBase:
             # استفاده می‌کند (مثل تمدید) تا همه‌ی روش‌های پرداخت بدون تغییر کار کنند؛
             # lootbox_type_id به lootbox_types اشاره می‌کند و quantity تعداد صندوق است.
             ("orders", "lootbox_type_id", "INTEGER"),
+            # سبد خرید: سفارش مادر (product_id=0) و سفارش‌های تقسیم‌شده از آن
+            ("orders", "is_cart", "INTEGER NOT NULL DEFAULT 0"),
+            ("orders", "cart_parent_id", "INTEGER"),
             ("orders", "renewal_target_kind", "TEXT"),
             ("orders", "renewal_target_id", "INTEGER"),
             ("orders", "renewal_mode", "TEXT"),

@@ -556,8 +556,12 @@ class OrdersMixin:
                 self._mark_receipt_decision(conn, "order", order_id, "rejected")
         order = self.get_order(order_id)
         if order:
-            if order["wallet_used"]:
-                self.add_wallet_credit(order["user_id"], order["wallet_used"], "order_refund", f"بازگشت وجه سفارش #{order_id}")
+            refund = order["wallet_used"] or 0
+            if order["cart_parent_id"]:
+                # سفارش تقسیم‌شده از سبد یعنی پول دریافت شده؛ سهم درگاه هم به کیف پول برمی‌گردد
+                refund += order["final_price"] or 0
+            if refund:
+                self.add_wallet_credit(order["user_id"], refund, "order_refund", f"بازگشت وجه سفارش #{order_id}")
             if order["discount_code_id"]:
                 self.decrement_discount_usage(order["discount_code_id"], order_id=order_id)
         return True
@@ -716,7 +720,7 @@ class OrdersMixin:
         with self._get_conn() as conn:
             return conn.execute(
                 "SELECT * FROM orders WHERE user_id=? AND (user_deleted IS NULL OR user_deleted=0) "
-                "ORDER BY id DESC",
+                "AND status!='split' ORDER BY id DESC",
                 (user_tg_id,),
             ).fetchall()
 

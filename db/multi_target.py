@@ -62,6 +62,22 @@ class MultiTargetMixin:
         nodes = ([int(_val("provision_ssh_node_id"))] if _val("provision_ssh_node_id") else []) + extra["ssh"]
         return {"panels": list(dict.fromkeys(panels)), "ssh": list(dict.fromkeys(nodes))}
 
+    def mark_ssh_accounts_delete_pending(self, custom_config_id: int) -> list:
+        """حساب‌های نود یک سرویسِ در حال حذف را علامت می‌زند و برمی‌گرداند."""
+        with self._get_conn() as conn:
+            conn.execute("UPDATE ssh_accounts SET delete_pending=1 WHERE custom_config_id=? AND status!='deleted'",
+                         (int(custom_config_id),))
+        return self.pending_delete_ssh_accounts(custom_config_id)
+
+    def pending_delete_ssh_accounts(self, custom_config_id: int = None) -> list:
+        sql = "SELECT * FROM ssh_accounts WHERE delete_pending=1 AND status!='deleted'"
+        params = []
+        if custom_config_id is not None:
+            sql += " AND custom_config_id=?"
+            params.append(int(custom_config_id))
+        with self._get_conn() as conn:
+            return [dict(r) for r in conn.execute(sql + " ORDER BY id LIMIT 200", params).fetchall()]
+
     def add_config_panel_link(self, custom_config_id: int, panel_server_id: int, username: str,
                               subscription_url: str, target_config=None) -> int:
         with self._get_conn() as conn:
