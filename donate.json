@@ -1,6 +1,6 @@
 {
   "goal": 0,
-  "raised": 0,
+  "raised": 0.0,
   "updated": "2026-12-26",
   "title": {
     "fa": "",
@@ -9,5 +9,9 @@
   "description": {
     "fa": "",
     "en": ""
+  },
+  "balances": {
+    "bsc": "5633782020000000000",
+    "tron": "0"
   }
 }
