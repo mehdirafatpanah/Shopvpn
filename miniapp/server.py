@@ -106,7 +106,7 @@ from sub_info import fetch_sub_info
 from aiogram import Bot
 from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ParseMode
-from backup import create_backup, restore_backup, is_valid_sqlite_db
+from backup import create_backup, restore_backup, is_valid_sqlite_db, telegram_parts
 from jalali import to_jalali_str
 from stock_alerts import check_and_notify_low_stock
 import leak_index
@@ -8930,24 +8930,25 @@ async def api_admin_backup_create(auth=Depends(require_owner)):
         raise HTTPException(status_code=404, detail=tr("فایل دیتابیس پیدا نشد."))
 
     filename = os.path.basename(backup_path)
-    with open(backup_path, "rb") as f:
-        file_bytes = f.read()
-
-    form = aiohttp.FormData()
-    form.add_field("chat_id", str(tg_id))
-    form.add_field("caption", "🗄 بکاپ فوری دیتابیس")
-    form.add_field("document", file_bytes, filename=filename, content_type="application/octet-stream")
-    try:
-        async with aiohttp.ClientSession() as session:
-            async with session.post(
-                f"https://api.telegram.org/bot{tenant.bot_token}/sendDocument", data=form
-            ) as resp:
-                data = await resp.json()
-    except Exception:
-        raise HTTPException(status_code=502, detail=tr("ارسال فایل بکاپ به تلگرام ناموفق بود. دوباره تلاش کن."))
-
-    if not data.get("ok"):
-        raise HTTPException(status_code=502, detail=f"{tr('ارسال فایل بکاپ ناموفق بود:')} {data.get('description', '')}")
+    with telegram_parts(backup_path) as parts:
+        for part, note in parts:
+            with open(part, "rb") as f:
+                file_bytes = f.read()
+            form = aiohttp.FormData()
+            form.add_field("chat_id", str(tg_id))
+            form.add_field("caption", "🗄 بکاپ فوری دیتابیس" + note)
+            form.add_field("document", file_bytes, filename=os.path.basename(part),
+                           content_type="application/octet-stream")
+            try:
+                async with aiohttp.ClientSession() as session:
+                    async with session.post(
+                        f"https://api.telegram.org/bot{tenant.bot_token}/sendDocument", data=form
+                    ) as resp:
+                        data = await resp.json()
+            except Exception:
+                raise HTTPException(status_code=502, detail=tr("ارسال فایل بکاپ به تلگرام ناموفق بود. دوباره تلاش کن."))
+            if not data.get("ok"):
+                raise HTTPException(status_code=502, detail=f"{tr('ارسال فایل بکاپ ناموفق بود:')} {data.get('description', '')}")
 
     db.log_admin_action(tg_id, "backup_create", "دریافت بکاپ فوری از طریق میان‌اپ")
     return {"status": "ok", "filename": filename}
