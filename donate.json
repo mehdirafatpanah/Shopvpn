@@ -1,14 +1,14 @@
 {
-  "goal": 0,
+  "goal": 10,
   "raised": 0.0,
   "updated": "2026-12-26",
-  "title": {
-    "fa": "",
-    "en": ""
+    "title": {
+    "fa": "پیشرفت سیستم نمایندگی و بهبود کیفیت",
+    "en": "Reseller system upgrades and quality improvements"
   },
   "description": {
-    "fa": "",
-    "en": ""
+    "fa": "با حمایت شما سیستم نمایندگی کامل‌تر و کیفیت پروژه بهتر می‌شود.",
+    "en": "Your support helps improve the reseller system and the overall quality of the project."
   },
   "balances": {
     "bsc": "5633782020000000000",
