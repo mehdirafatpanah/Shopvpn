@@ -114,7 +114,7 @@ class ZipToggleTests(DbCase):
         for value in (1, 0, 1):
             self.db.update_panel_server(self.panel, wui_send_zip=value)
             names = [f["filename"] for f in await self.collect()]
-            self.assertEqual(names, ["buyer-configs.zip"] if value else ["a.conf", "b.ovpn"])
+            self.assertEqual(names, ["buyer-configs.zip"] if value else [])
         self.db = Database(self.path)
         self.assertTrue(delivery_extras.wui_send_zip(self.db.get_panel_server(self.panel)))
         self.assertFalse(delivery_extras.wui_send_zip(self.db.get_panel_server(other)))

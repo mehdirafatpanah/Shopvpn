@@ -22,6 +22,7 @@ import json
 import socket
 import shutil
 import tempfile
+from contextlib import contextmanager
 from datetime import datetime
 from typing import Optional
 
@@ -384,6 +385,36 @@ def _raw_replace_db_file(src_path: str, target_path: str) -> str:
     return pre_restore_path
 
 
+TELEGRAM_PART_BYTES = 45 * 1024 * 1024
+
+
+@contextmanager
+def telegram_parts(path: str):
+    """Yield (file, note) pairs small enough for Telegram; temporary files are removed on exit."""
+    if os.path.getsize(path) <= TELEGRAM_PART_BYTES:
+        yield [(path, "")]
+        return
+    with tempfile.TemporaryDirectory(prefix="_tg_parts_", dir=os.path.dirname(os.path.abspath(path))) as tmp:
+        packed = path
+        if not path.endswith(".zip"):
+            packed = os.path.join(tmp, os.path.basename(path) + ".zip")
+            with zipfile.ZipFile(packed, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+                zf.write(path, arcname=os.path.basename(path))
+        name = os.path.basename(packed)
+        if os.path.getsize(packed) <= TELEGRAM_PART_BYTES:
+            yield [(packed, "\n🗜 فشرده شده؛ قبل از بازیابی از ZIP خارج کنید.")]
+            return
+        files = []
+        with open(packed, "rb") as src:
+            while chunk := src.read(TELEGRAM_PART_BYTES):
+                part = os.path.join(tmp, f"{name}.{len(files) + 1:03d}")
+                with open(part, "wb") as dst:
+                    dst.write(chunk)
+                files.append(part)
+        yield [(part, f"\n🧩 قسمت {i} از {len(files)}\nاتصال: cat {name}.* > {name}")
+               for i, part in enumerate(files, start=1)]
+
+
 async def backup_and_notify(bot, db, db_path: str, backup_dir: str, keep: int = 14) -> None:
     """یک بکاپ می‌گیرد و می‌فرستد: به تاپیک «بکاپ» گروه گزارش (در صورت تنظیم) یا PV ادمین‌های همین
     بات، و در صورت تنظیم‌بودن یک کپی هم به چت تلگرام دوم و/یا سرور دوم (از طریق SFTP)."""
@@ -407,42 +438,49 @@ async def backup_and_notify(bot, db, db_path: str, backup_dir: str, keep: int = 
         f"📦 حجم: {file_size_mb:.1f} مگابایت"
     )
 
-    # مقصد اصلی: تاپیک «بکاپ» گروه گزارش (اگر گروه گزارش تنظیم شده باشد). اگر ارسال به
-    # تاپیک موفق شود و «عدم ارسال به چت خصوصی» روشن باشد (پیش‌فرض)، فایل به PV ربات/ادمین‌ها
-    # فرستاده نمی‌شود. اگر گروه تنظیم نباشد یا ارسال شکست بخورد، برای اینکه بکاپ گم نشود
-    # مثل قبل به PV ادمین‌ها می‌رود.
-    sent_to_group = False
-    if await _db(report_router.group_active, db):
-        _key, silent = await _db(report_router.resolve_topic, db, "backup")
-        sent = await report_router.send_to_group(
-            bot, db, "backup",
-            lambda chat_id, thread_id: bot.send_document(
-                chat_id, FSInputFile(backup_path), caption=caption,
-                message_thread_id=thread_id, disable_notification=silent,
-            ),
-        )
-        sent_to_group = sent is not None
-    skip_admin_dm = sent_to_group and (await _db(db.get_setting, "backup_skip_admin_dm", "1") or "1") == "1"
+    with telegram_parts(backup_path) as parts:
+        # مقصد اصلی: تاپیک «بکاپ» گروه گزارش (اگر گروه گزارش تنظیم شده باشد). اگر ارسال به
+        # تاپیک موفق شود و «عدم ارسال به چت خصوصی» روشن باشد (پیش‌فرض)، فایل به PV ربات/ادمین‌ها
+        # فرستاده نمی‌شود. اگر گروه تنظیم نباشد یا ارسال شکست بخورد، برای اینکه بکاپ گم نشود
+        # مثل قبل به PV ادمین‌ها می‌رود.
+        sent_to_group = False
+        if await _db(report_router.group_active, db):
+            _key, silent = await _db(report_router.resolve_topic, db, "backup")
+            sent_to_group = True
+            for part, note in parts:
+                sent = await report_router.send_to_group(
+                    bot, db, "backup",
+                    lambda chat_id, thread_id: bot.send_document(
+                        chat_id, FSInputFile(part), caption=caption + note,
+                        message_thread_id=thread_id, disable_notification=silent,
+                    ),
+                )
+                if sent is None:
+                    sent_to_group = False
+                    break
+        skip_admin_dm = sent_to_group and (await _db(db.get_setting, "backup_skip_admin_dm", "1") or "1") == "1"
 
-    if not skip_admin_dm:
-        warn = "\n⚠️ ارسال به تاپیک بکاپ گروه گزارش ناموفق بود." if (not sent_to_group and await _db(report_router.group_active, db)) else ""
-        admin_ids = await _db(db.list_admins)
-        for admin_id in admin_ids:
+        if not skip_admin_dm:
+            warn = "\n⚠️ ارسال به تاپیک بکاپ گروه گزارش ناموفق بود." if (not sent_to_group and await _db(report_router.group_active, db)) else ""
+            admin_ids = await _db(db.list_admins)
+            for admin_id in admin_ids:
+                try:
+                    for part, note in parts:
+                        await bot.send_document(admin_id, FSInputFile(part), caption=caption + note + warn)
+                except Exception:
+                    logger.warning("ارسال بکاپ به ادمین %s ناموفق بود.", admin_id)
+            await report_router.send_text(bot, db, "backup", caption + "\n📨 فایل برای مدیران ارسال شد.")
+
+        # کپی جانبی: ارسال به یک چت تلگرام دوم (مثلاً ادمین/کانال روی سرور دوم)
+        secondary_chat_id = (await _db(db.get_setting, "backup_secondary_chat_id", "") or "").strip()
+        if secondary_chat_id:
             try:
-                await bot.send_document(admin_id, FSInputFile(backup_path), caption=caption + warn)
+                for part, note in parts:
+                    await bot.send_document(
+                        int(secondary_chat_id), FSInputFile(part), caption=caption + note + "\n📡 (کپی جانبی)"
+                    )
             except Exception:
-                logger.warning("ارسال بکاپ به ادمین %s ناموفق بود.", admin_id)
-        await report_router.send_text(bot, db, "backup", caption + "\n📨 فایل برای مدیران ارسال شد.")
-
-    # کپی جانبی: ارسال به یک چت تلگرام دوم (مثلاً ادمین/کانال روی سرور دوم)
-    secondary_chat_id = (await _db(db.get_setting, "backup_secondary_chat_id", "") or "").strip()
-    if secondary_chat_id:
-        try:
-            await bot.send_document(
-                int(secondary_chat_id), FSInputFile(backup_path), caption=caption + "\n📡 (کپی جانبی)"
-            )
-        except Exception:
-            logger.warning("ارسال بکاپ به چت دوم (%s) ناموفق بود.", secondary_chat_id)
+                logger.warning("ارسال بکاپ به چت دوم (%s) ناموفق بود.", secondary_chat_id)
 
     # کپی جانبی: ارسال مستقیم فایل به سرور دوم با SFTP
     if (await _db(db.get_setting, "backup_sftp_enabled", "0") or "0") == "1":

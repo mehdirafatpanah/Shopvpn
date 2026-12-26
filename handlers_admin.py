@@ -56,6 +56,7 @@ from config_delivery import (
 from jalali import to_jalali_str
 from stock_alerts import check_and_notify_low_stock
 from backup import (
+    telegram_parts,
     create_backup, restore_backup, is_valid_sqlite_db, push_backup_sftp,
     test_sftp_connection, backup_and_notify, create_full_backup, restore_full_backup,
 )
@@ -18126,9 +18127,11 @@ def create_admin_router(db, is_main_bot: bool = True, bot_manager=None) -> Route
         if not backup_path:
             return await call.message.answer(db.get_text('handlers_admin.auto_cffcb4ca', '❌ فایل دیتابیس پیدا نشد.'))
         (await asyncio.to_thread(db.log_admin_action, call.from_user.id, "backup_create", "دریافت بکاپ فوری از طریق بات"))
-        await call.message.answer_document(
-            FSInputFile(backup_path), caption=tr("🗄 بکاپ فوری دیتابیس")
-        )
+        with telegram_parts(backup_path) as parts:
+            for part, note in parts:
+                await call.message.answer_document(
+                    FSInputFile(part), caption=tr("🗄 بکاپ فوری دیتابیس") + note
+                )
 
     @router.callback_query(F.data == "adm_backup_full")
     async def cb_backup_full(call: CallbackQuery):
@@ -18166,14 +18169,10 @@ def create_admin_router(db, is_main_bot: bool = True, bot_manager=None) -> Route
             + (f"⚠️ دیتابیس ناقص/غایب: {missing_count} — گزارش داخل manifest.json\n" if missing_count else "✅ همه دیتابیس‌های ثبت‌شده بررسی و بسته‌بندی شدند.\n")
             + "برای انتقال، فایل را در بازیابی کامل سرور مقصد وارد کن؛ دامنه‌ها در مقصد دوباره تنظیم می‌شوند."
         )
-        if file_size_mb > 49:
-            await call.message.answer(
-                tr(f"⚠️ حجم فایل ({file_size_mb:.1f} مگابایت) ممکن است از سقف ارسال فایل تلگرام "
-                "برای بات‌ها بیشتر باشد. اگر ارسال زیر با خطا مواجه شد، فایل را مستقیم از مسیر "
-                f"زیر روی خود سرور بردار:\n{zip_path}")
-            )
         try:
-            await call.message.answer_document(FSInputFile(zip_path), caption=caption)
+            with telegram_parts(zip_path) as parts:
+                for part, note in parts:
+                    await call.message.answer_document(FSInputFile(part), caption=caption + note)
         except Exception:
             logger.exception("ارسال فایل بکاپ کامل ناموفق بود.")
             await call.message.answer(

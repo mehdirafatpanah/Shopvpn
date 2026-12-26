@@ -5388,7 +5388,7 @@ def panel_server_view_kb(server) -> InlineKeyboardMarkup:
     proxy_text = f"🧦 پروکسی ساکس: {'فعال' if server['socks_proxy'] else 'خاموش'}"
     if server["panel_type"] == "wui":
         _zip_on = bool(int((server["wui_send_zip"] if "wui_send_zip" in server.keys() else 0) or 0))
-        rows.append([InlineKeyboardButton(text=tr(f"📦 ارسال فایل ZIP: {'🟢 روشن' if _zip_on else '🔴 خاموش (فایل‌ها جدا)'}"), callback_data=f"adm_panel_server_flag:zip:{server['id']}")])
+        rows.append([InlineKeyboardButton(text=tr(f"📦 ارسال فایل ZIP: {'🟢 روشن' if _zip_on else '🔴 خاموش (فقط لینک‌ها)'}"), callback_data=f"adm_panel_server_flag:zip:{server['id']}")])
     rows += [
         [InlineKeyboardButton(text=proxy_text, callback_data=f"adm_panel_server_socks:{server['id']}")],
         [InlineKeyboardButton(text=custom_text, callback_data=f"adm_panel_server_usage:custom:{server['id']}")],

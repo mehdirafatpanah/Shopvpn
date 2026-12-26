@@ -5,15 +5,17 @@
 ۱) متن و استیکر اختصاصی هر محصول  (products.delivery_text / products.delivery_sticker)
 ۲) فایل‌های WireGuard / AmneziaWG / OpenVPN سرویس تحویل‌شده
    - فایل حساب‌های نودهای SSH/Linux Agent  (dedicated_sub.wg_files_for_config / ovpn_files_for_config)
-   - فایل‌های پنل‌هایی مثل W-UI           (provider.get_config_files)
-   تا قبل از این فقط داخل صفحه‌ی ساب اختصاصی قابل دانلود بودند؛ حالا همان فایل‌ها هنگام
-   تحویل داخل خودِ بات هم به‌صورت document برای کاربر ارسال می‌شوند.
+   - در W-UI فقط آرشیو معتبر پنل با اجازهٔ صریح مدیر ارسال می‌شود.
+   - وقتی گزینهٔ ZIP خاموش است، فقط پیام تحویل و لینک‌ها ارسال می‌شوند.
 
 هیچ‌کدام از توابع این ماژول استثنا بالا نمی‌دهند: تحویل اصلی سفارش نباید به‌خاطر این افزونه‌ها خراب شود.
 """
 import asyncio
 import io
 import logging
+import sqlite3
+from contextlib import closing
+from pathlib import Path
 import re
 import zipfile
 import zlib
@@ -23,10 +25,7 @@ import dedicated_sub
 logger = logging.getLogger(__name__)
 
 VPN_FILES_SETTING_KEY = "deliver_vpn_files_enabled"
-# نوع‌هایی از فایل W-UI که فایل کانفیگ محسوب می‌شوند (بقیه مثل other ارسال نمی‌شوند)
-_WUI_FILE_KINDS = {"wireguard": "WireGuard", "amneziawg": "AmneziaWG", "openvpn": "OpenVPN"}
 MAX_FILES_PER_SERVICE = 20
-MAX_WUI_FILES_PER_SERVICE = 200
 MAX_ZIP_BYTES = 4 * 1024 * 1024  # سقف فایل ZIP کانفیگ‌های W-UI (هم‌اندازه‌ی سقف provider)
 MAX_FILE_BYTES = 200 * 1024  # فایل کانفیگ چند کیلوبایت است؛ سقف برای جلوگیری از ارسال محتوای غیرعادی
 
@@ -41,7 +40,7 @@ def vpn_files_enabled(db) -> bool:
 
 
 def wui_send_zip(server) -> bool:
-    """گزینه‌ی پنل W-UI: روشن = زیپ کانفیگ‌ها همان‌طور که هست ارسال شود؛ خاموش (پیش‌فرض) = فایل‌ها از زیپ بیرون آورده و جدا ارسال شوند."""
+    """کلید پنل W-UI برای ارسال ZIP در تلگرام. در حالت خاموش هیچ فایلی ارسال نمی‌شود."""
     try:
         return str(server["wui_send_zip"]).strip().lower() in ("1", "true")
     except (KeyError, IndexError, TypeError):
@@ -172,18 +171,125 @@ def owner_links_for_files(db, order_id, links) -> list:
         return []
 
 
-async def collect_vpn_files(db, link: str) -> list:
+def _live_wui_zip(db, server_id) -> bool:
+    """Only an explicit, current opt-in from the service's own W-UI panel permits ZIP."""
+    try:
+        server = db.get_panel_server(int(server_id))
+        if str(_row_get(server, "panel_type", "")).lower() != "wui":
+            return False
+        if not int(_row_get(server, "is_mirror", 0) or 0):
+            return wui_send_zip(server)
+        # A reseller's hidden copy is refreshed at provisioning, not on every admin edit.
+        from config import DB_PATH
+        uri = Path(DB_PATH).resolve().as_uri() + "?mode=ro"
+        with closing(sqlite3.connect(uri, uri=True, timeout=2)) as conn:
+            conn.row_factory = sqlite3.Row
+            source = conn.execute(
+                "SELECT wui_send_zip FROM panel_servers "
+                "WHERE id=? AND lower(panel_type)='wui' AND api_url=?",
+                (server["mirror_source_id"], server["api_url"]),
+            ).fetchone()
+            return wui_send_zip(source)
+    except (sqlite3.Error, OSError, KeyError, IndexError, TypeError, ValueError):
+        logger.warning("Cannot verify W-UI ZIP setting for panel %s, skipping attachments", server_id)
+        return False
+
+
+async def send_vpn_documents(db, files, send_one):
+    for doc in files:
+        if doc.get("is_zip"):
+            # Recheck after the header and again before each Telegram retry.
+            async def allowed(panel_id=doc.get("wui_panel_id")):
+                return await asyncio.to_thread(_live_wui_zip, db, panel_id)
+
+            if await allowed():
+                await send_one(doc, retry_if=allowed)
+        else:
+            await send_one(doc)
+
+
+def _config_for_files(db, link, order_id):
+    upstream = dedicated_sub.upstream_for_link(db, link)
+    cc = db.ds_find_config_by_sub_url(upstream)
+    if not order_id or cc is None or _row_get(cc, "order_id") == order_id:
+        return cc
+    # URL lookup returns the newest row, which can belong to a different panel.
+    # A renewal may have no new config row, so keep its existing link in that case.
+    with db._get_conn() as conn:
+        match = conn.execute(
+            "SELECT * FROM custom_configs WHERE order_id=? AND subscription_url=? ORDER BY id DESC LIMIT 1",
+            (int(order_id), upstream),
+        ).fetchone()
+    return match if match is not None else cc
+
+
+def wui_links_only(db, link, order_id=None):
+    """Match both regular subscriptions and per-user links for text-only delivery."""
+    if db is None:
+        return False
+    try:
+        cc = _config_for_files(db, link, order_id)
+        if cc is None:
+            user = db.ds_user_link_by_upstream(dedicated_sub.upstream_for_link(db, link))
+            cc = db.ds_get_config(user["config_id"]) if user is not None else None
+        sid = _row_get(cc, "panel_server_id")
+        panel = db.get_panel_server(int(sid)) if sid else None
+        return (str(_row_get(panel, "panel_type", "")).lower() == "wui"
+                and not _live_wui_zip(db, sid))
+    except Exception:
+        logger.debug("Could not identify W-UI link for delivery", exc_info=True)
+        return False
+
+
+async def _wui_documents(db, cc, server):
+    """A W-UI service may add one ZIP or no attachment. Never send loose files."""
+    sid = int(cc["panel_server_id"])
+    if not await asyncio.to_thread(_live_wui_zip, db, sid):
+        return []
+
+    import panel_resync
+    from panel_providers import get_provider
+    effective = panel_resync._effective_server(server, cc)
+    await panel_resync.heal_config(db, cc)
+    if not await asyncio.to_thread(_live_wui_zip, db, sid):
+        return []
+    raw = await get_provider(effective).get_config_zip(cc["username"])
+    if not raw or len(raw) > MAX_ZIP_BYTES:
+        return []
+    archive = await asyncio.to_thread(rebuild_zip, raw)
+    if not archive or len(archive) > MAX_ZIP_BYTES:
+        logger.warning("Skipping invalid W-UI ZIP for panel %s", sid)
+        return []
+    if not await asyncio.to_thread(_live_wui_zip, db, sid):
+        return []
+    return [{"filename": _safe_filename(f"{cc['username']}-configs.zip", "configs.zip"),
+             "content": archive, "label": "📦 ZIP کانفیگ‌ها (WireGuard / OpenVPN)",
+             "is_zip": True, "wui_panel_id": sid}]
+
+
+async def collect_vpn_files(db, link: str, order_id=None) -> list:
     """فایل‌های WireGuard/OpenVPN سرویسی که این لینک اشتراک به آن تعلق دارد.
     خروجی: [{"filename", "content" (bytes), "label"}]؛ در هر خطا لیست خالی یا ناقص (هرگز استثنا)."""
     if db is None or not link or not vpn_files_enabled(db):
         return []
     try:
-        upstream = await asyncio.to_thread(dedicated_sub.upstream_for_link, db, link)
-        cc = await asyncio.to_thread(db.ds_find_config_by_sub_url, upstream)
+        cc = await asyncio.to_thread(_config_for_files, db, link, order_id)
     except Exception:
         logger.debug("پیدا کردن سرویس برای فایل‌های VPN ناموفق بود.", exc_info=True)
         return []
     if cc is None:
+        return []
+
+    # Resolve W-UI before collecting node files. An OFF panel must not emit a
+    # file heading, trigger a config download, or fall back to loose profiles.
+    try:
+        server_id = _row_get(cc, "panel_server_id")
+        server = await asyncio.to_thread(db.get_panel_server, int(server_id)) if server_id else None
+        server_type = str(_row_get(server, "panel_type", "") or "").lower()
+        if server_type == "wui":
+            return await _wui_documents(db, cc, server)
+    except Exception:
+        logger.warning("Skipping unavailable panel attachments", exc_info=True)
         return []
 
     found = []
@@ -199,11 +305,7 @@ async def collect_vpn_files(db, link: str) -> list:
         out.append({"filename": item["filename"], "content": str(item["profile"]).encode("utf-8"),
                     "label": item.get("remark") or item["filename"]})
 
-    # پنل‌هایی مثل W-UI: فایل‌ها از خودِ پنل گرفته می‌شود
     try:
-        server_id = _row_get(cc, "panel_server_id")
-        server = await asyncio.to_thread(db.get_panel_server, int(server_id)) if server_id else None
-        server_type = str(_row_get(server, "panel_type", "") or "").lower() if server else ""
         if server and server_type == "doctordns":
             from panel_providers import get_provider
             bundle = await get_provider(server).get_dns_bundle(cc["username"])
@@ -215,48 +317,13 @@ async def collect_vpn_files(db, link: str) -> list:
                 out.append({"filename": _safe_filename(item.get("filename"), "doctor-dns.ovpn"),
                             "content": str(item.get("profile") or "").encode("utf-8"),
                             "label": item.get("remark") or "OpenVPN"})
-        if server and server_type == "wui":
-            limit = MAX_WUI_FILES_PER_SERVICE
-            import panel_resync
-            from panel_providers import get_provider
-            # فایل‌های تحویلی بات نیز باید از همان مقصد snapshot‌شده‌ی محصول استفاده کنند.
-            server = panel_resync._effective_server(server, cc)
-            await panel_resync.heal_config(db, cc)
-            provider = get_provider(server)
-            zip_data = b""
-            if wui_send_zip(server):
-                # ادمین «ارسال فایل ZIP» را برای این پنل روشن کرده: همان زیپ پنل، بدون بازکردن
-                raw_zip = await provider.get_config_zip(cc["username"])
-                if raw_zip and len(raw_zip) <= MAX_ZIP_BYTES:
-                    zip_data = rebuild_zip(raw_zip)
-                    if zip_data:
-                        out.append({"filename": _safe_filename(f"{cc['username']}-configs.zip", "configs.zip"),
-                                    "content": zip_data, "label": "📦 ZIP کانفیگ‌ها (WireGuard / OpenVPN)", "is_zip": True})
-                    else:
-                        logger.warning("زیپ W-UI خواندنی نبود؛ فایل‌ها جدا ارسال می‌شوند.")
-                else:
-                    raw_zip = b""
-            else:
-                raw_zip = b""
-            if not wui_send_zip(server) or (raw_zip and not zip_data):
-                files = await provider.get_config_files(cc["username"])
-                for f in files:
-                    label = _WUI_FILE_KINDS.get(f.get("kind"))
-                    if not label:
-                        continue
-                    out.append({"filename": _safe_filename(f.get("filename"), "config"),
-                                "content": str(f.get("text") or "").encode("utf-8"),
-                                "label": f"{str(f.get('filename') or '').rsplit('.', 1)[0]} ({label})"})
     except Exception:
-        logger.warning("دریافت فایل‌های کانفیگ از پنل (W-UI / Doctor DNS) ناموفق بود.", exc_info=True)
+        logger.warning("دریافت فایل‌های کانفیگ از پنل Doctor DNS ناموفق بود.", exc_info=True)
 
     # حذف فایل خالی/عجیب، یکتاسازی نام فایل، سقف تعداد
     final, seen = [], {}
     for f in out:
-        if f.get("is_zip"):
-            if not f["content"]:
-                continue
-        elif not f["content"].strip() or len(f["content"]) > MAX_FILE_BYTES:
+        if not f["content"].strip() or len(f["content"]) > MAX_FILE_BYTES:
             continue
         name = f["filename"]
         if name in seen:
