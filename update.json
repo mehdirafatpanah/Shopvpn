@@ -1,12 +1,18 @@
 {
-  "version": "10.6.3",
+  "version": "10.7.0",
   "critical": false,
   "notes": {
     "fa": [
-      "ساب مرکزی/اختصاصی روی لینک کاربران W-UI اعمال می‌شود",
-      "لینک همه‌ی کاربران W-UI در یک پیام ارسال می‌شود",
-      "رفع باگ: نمایش base64 به‌جای نام سرویس",
-      "رفع باگ: دکمه‌ی اتصال صفحه‌ی ساب با خاموش بودن کارت، نرم‌افزار اصلی انتخابی را نادیده می‌گرفت"
+      "مرجوعی هوشمند محصول با محاسبه‌ی مبلغ برگشتی",
+      "سبد خرید در ربات و مینی‌اپ",
+      "یادآور خرید ناتمام",
+      "حمایت از پروژه با هدف و نوار پیشرفت (ربات، وب پنل و مینی‌اپ)"
+    ],
+    "en": [
+      "Smart product refunds with calculated refund amount",
+      "Shopping cart in the bot and mini app",
+      "Unfinished purchase reminder",
+      "Support the project with a goal and progress bar (bot, web panel and mini app)"
     ]
   }
 }
