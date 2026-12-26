@@ -26,6 +26,7 @@ VPN_FILES_SETTING_KEY = "deliver_vpn_files_enabled"
 # نوع‌هایی از فایل W-UI که فایل کانفیگ محسوب می‌شوند (بقیه مثل other ارسال نمی‌شوند)
 _WUI_FILE_KINDS = {"wireguard": "WireGuard", "amneziawg": "AmneziaWG", "openvpn": "OpenVPN"}
 MAX_FILES_PER_SERVICE = 20
+MAX_WUI_FILES_PER_SERVICE = 200
 MAX_ZIP_BYTES = 4 * 1024 * 1024  # سقف فایل ZIP کانفیگ‌های W-UI (هم‌اندازه‌ی سقف provider)
 MAX_FILE_BYTES = 200 * 1024  # فایل کانفیگ چند کیلوبایت است؛ سقف برای جلوگیری از ارسال محتوای غیرعادی
 
@@ -42,8 +43,8 @@ def vpn_files_enabled(db) -> bool:
 def wui_send_zip(server) -> bool:
     """گزینه‌ی پنل W-UI: روشن = زیپ کانفیگ‌ها همان‌طور که هست ارسال شود؛ خاموش (پیش‌فرض) = فایل‌ها از زیپ بیرون آورده و جدا ارسال شوند."""
     try:
-        return bool(int(server["wui_send_zip"] or 0))
-    except (KeyError, IndexError, TypeError, ValueError):
+        return str(server["wui_send_zip"]).strip().lower() in ("1", "true")
+    except (KeyError, IndexError, TypeError):
         return False
 
 
@@ -117,7 +118,10 @@ def render_product_text(text: str, product_name: str = "", order_id=None) -> str
 
 def _safe_filename(name: str, fallback: str) -> str:
     name = re.sub(r"[^A-Za-z0-9_.-]", "_", str(name or "")).strip("._") or fallback
-    return name[:80]
+    if len(name) <= 80:
+        return name
+    stem, dot, ext = name.rpartition(".")
+    return f"{stem[:79 - len(ext)]}.{ext}" if dot and len(ext) <= 10 else name[:80]
 
 
 def rebuild_zip(raw: bytes) -> bytes:
@@ -139,6 +143,10 @@ def rebuild_zip(raw: bytes) -> bytes:
                     name = f"{stem}-{n}.{ext}" if dot else f"{base}-{n}"
                 seen.add(name.lower())
                 dst.writestr(name, src.read(info))
+        if seen:
+            with zipfile.ZipFile(io.BytesIO(out.getvalue())) as check:
+                if check.testzip() or len(check.namelist()) != len(seen):
+                    return b""
     except (zipfile.BadZipFile, RuntimeError, NotImplementedError, OSError, EOFError, ValueError, zlib.error):
         return b""
     return out.getvalue() if seen else b""
@@ -185,6 +193,7 @@ async def collect_vpn_files(db, link: str) -> list:
     except Exception:
         logger.warning("جمع‌آوری فایل‌های WireGuard/OpenVPN نودها ناموفق بود.", exc_info=True)
 
+    limit = MAX_FILES_PER_SERVICE
     out = []
     for item in found:
         out.append({"filename": item["filename"], "content": str(item["profile"]).encode("utf-8"),
@@ -207,6 +216,7 @@ async def collect_vpn_files(db, link: str) -> list:
                             "content": str(item.get("profile") or "").encode("utf-8"),
                             "label": item.get("remark") or "OpenVPN"})
         if server and server_type == "wui":
+            limit = MAX_WUI_FILES_PER_SERVICE
             import panel_resync
             from panel_providers import get_provider
             # فایل‌های تحویلی بات نیز باید از همان مقصد snapshot‌شده‌ی محصول استفاده کنند.
@@ -256,6 +266,6 @@ async def collect_vpn_files(db, link: str) -> list:
         else:
             seen[name] = 1
         final.append(dict(f, filename=name))
-        if len(final) >= MAX_FILES_PER_SERVICE:
+        if len(final) >= limit:
             break
     return final

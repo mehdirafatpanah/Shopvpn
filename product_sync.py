@@ -276,6 +276,8 @@ async def _convert_node_subscription(db, product, sub, targets, extra_configs, d
             conn.execute("UPDATE node_subscriptions SET token=NULL, status='converted' WHERE id=?", (sub_id,))
             conn.execute("UPDATE custom_configs SET source_product_id=?, sub_token=?, display_name=? WHERE id=?",
                          (int(product["id"]), token, sub.get("display_name") or None, cc_id))
+            conn.execute("UPDATE custom_configs SET refund_policy=(SELECT refund_policy FROM node_subscriptions WHERE id=?), "
+                         "created_at=(SELECT created_at FROM node_subscriptions WHERE id=?) WHERE id=?", (sub_id, sub_id, cc_id))
             conn.execute("UPDATE ssh_accounts SET custom_config_id=?, node_subscription_id=NULL "
                          "WHERE node_subscription_id=?", (cc_id, sub_id))
             conn.execute("UPDATE bulk_batch_items SET custom_config_id=? WHERE ssh_account_id IN "

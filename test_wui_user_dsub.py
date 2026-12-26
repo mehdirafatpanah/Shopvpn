@@ -5,7 +5,7 @@ import tempfile
 import unittest
 
 import dedicated_sub as ds
-from config_delivery import grouped_user_links
+from config_delivery import service_link_groups
 from database import Database
 from sub_info import _decode_title
 
@@ -38,12 +38,9 @@ class WuiUserDsubTests(unittest.TestCase):
         self.assertEqual(ds.dedicated_link_for_upstream(self.db, "https://p.invalid/new"), before)
         self.assertIsNone(self.db.ds_user_link_by_upstream(self.urls[1]))
 
-    def test_one_message_for_all_users(self):
-        messages = grouped_user_links(self.db, self.urls)
-        self.assertEqual(len(messages), 1)
-        self.assertIn("کاربر اول", messages[0])
-        self.assertIn("کاربر دوم", messages[0])
-        self.assertNotIn("p.invalid", messages[0])
+    def test_user_links_of_one_service_are_grouped(self):
+        links = [ds.dedicated_link_for_upstream(self.db, u) for u in self.urls]
+        self.assertEqual(service_link_groups(self.db, links + ["https://other/s"]), [links, ["https://other/s"]])
 
     def test_base64_title(self):
         self.assertEqual(_decode_title("base64:WkFQ"), "ZAP")

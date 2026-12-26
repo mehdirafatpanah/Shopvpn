@@ -9,6 +9,7 @@
 """
 
 import asyncio
+from abandoned_reminder import abandoned_reminder_loop
 import bot_profile
 import hashlib
 import logging
@@ -646,6 +647,7 @@ class BotManager:
         lottery_task = asyncio.create_task(lottery_loop(bot, db))
         reseller_expiry_task = asyncio.create_task(db.reseller_expiry_loop(bot))
         signup_gift_task = asyncio.create_task(signup_gift_loop(bot, db))
+        abandoned_task = asyncio.create_task(abandoned_reminder_loop(bot, db))
         welcome_gift_task = asyncio.create_task(welcome_gift_loop(bot, db)) if full_access else None
         if full_access and not is_main_bot:
             import userbot as _userbot
@@ -673,7 +675,7 @@ class BotManager:
             "panel_health_task": panel_health_task, "payg_task": payg_task, "cron_task": cron_task, "daily_report_task": daily_report_task,
             "scheduled_broadcast_task": scheduled_broadcast_task, "channel_post_task": channel_post_task,
             "cleanup_task": cleanup_task, "limit_sync_task": limit_sync_task, "lottery_task": lottery_task,
-            "reseller_expiry_task": reseller_expiry_task, "signup_gift_task": signup_gift_task, "welcome_gift_task": welcome_gift_task,
+            "reseller_expiry_task": reseller_expiry_task, "signup_gift_task": signup_gift_task, "abandoned_task": abandoned_task, "welcome_gift_task": welcome_gift_task,
             "gift_expiry_task": gift_expiry_task, "audit_task": audit_task,
             "season_task": season_task, "quiz_task": quiz_task, "update_check_task": update_check_task,
             "userbot_task": userbot_task, "leak_dedicated_task": leak_dedicated_task,
@@ -686,7 +688,7 @@ class BotManager:
         "reminder_task", "connect_alert_task", "churn_offer_task", "backup_task",
         "scheduled_broadcast_task", "channel_post_task", "cache_refresh_task", "temp_msg_task",
         "extra_gateway_task", "panel_health_task", "payg_task", "cron_task", "daily_report_task",
-        "cleanup_task", "limit_sync_task", "lottery_task", "reseller_expiry_task", "signup_gift_task", "welcome_gift_task",
+        "cleanup_task", "limit_sync_task", "lottery_task", "reseller_expiry_task", "signup_gift_task", "welcome_gift_task", "abandoned_task",
         "gift_expiry_task", "audit_task", "season_task", "quiz_task", "update_check_task",
         "userbot_task", "leak_dedicated_task",
     )

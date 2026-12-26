@@ -1454,7 +1454,7 @@ async def _delete_payg_config(db, uid: int, cid: int) -> bool:
                     logger.exception("PAYG retention: panel delete failed for %s", row["username"])
                     return False
         link_ids = [int(l["id"]) for l in await asyncio.to_thread(db.panel_links_for_config, int(cid), False)]
-        await delete_linked_panel_users(db, int(cid))
+        await delete_linked_panel_users(db, int(cid), include_ssh=False)
         with db._get_conn() as conn:
             for acc in accounts:
                 conn.execute("DELETE FROM ssh_accounts WHERE account_id=?", (acc["account_id"],))

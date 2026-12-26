@@ -39,6 +39,8 @@ from daily_quiz import answer_quiz_for_message
 from season_quiz_handlers import show_season_for_message
 from engagement_handlers import show_lootbox_for_message, show_progress_for_message
 import seasons as season_logic
+from cart_user import register_cart_handlers
+import cart
 from states import BuyFlow, ContactFlow, TicketFlow, TicketReplyFlow, AIChatFlow, BuyGuideFlow, DiscountEntry, RenewalDiscountEntry, WalletTopup, WalletGiftCode, WalletTransfer, CoinConvert, CustomConfigFlow, AddServiceFlow, MergeFlow, RenewalFlow, ResellerFlow, ResellerRequestFlow, ServiceRenameFlow, ServiceTransferFlow, CommissionResellerRequestFlow
 import ai_support
 import buy_guide
@@ -51,8 +53,11 @@ import rich_message
 import account_link
 import web_auth
 import receipt_ai_check
+import refund_policy
 from service_refund import (
+    remove_service_extras, return_target, return_node_service, quote_node_refund,
     quote_service_refund, refund_quote_text, wallet_refund_amount, grant_service_refund_credit, refund_result_text,
+    blocks_delete, BLOCKED_TEXT,
 )
 from config import RESELLER_DBS_DIR, resolve_db_path, DB_PATH, ADMIN_PANEL_URL
 import web_entry_gate
@@ -223,6 +228,10 @@ def create_user_router(db, is_main_bot: bool = True, bot_manager=None) -> Router
         elif "is_custom_config" in order.keys() and order["is_custom_config"]:
             if not (await asyncio.to_thread(db.custom_config_allows_payment_method, order["custom_product_id"], method_key)):
                 return "⛔️ این روش پرداخت برای ساخت کانفیگ شخصی مجاز نیست."
+        elif "is_cart" in order.keys() and order["is_cart"]:
+            methods = await asyncio.to_thread(cart.order_methods, db, order["id"])
+            if methods is not None and method_key not in methods:
+                return "⛔️ این روش پرداخت برای همه‌ی اقلام سبد مجاز نیست."
         elif product_id and not (await asyncio.to_thread(db.product_allows_payment_method, product_id, method_key)):
             return "⛔️ این روش پرداخت برای این محصول مجاز نیست."
         min_amt = await asyncio.to_thread(db.get_payment_method_min_amount, method_key)
@@ -272,6 +281,26 @@ def create_user_router(db, is_main_bot: bool = True, bot_manager=None) -> Router
         return _fill(custom, tr(cap_line) if cap_line else "")
 
     router = Router()
+
+    def _cart_payment_kb(order):
+        return kb.payment_choice_kb(
+            crypto_payment.crypto_payment_available(db),
+            abangateway_payment.abangateway_payment_available(db),
+            custom_gateway_payment.list_enabled_gateways(db),
+            db.get_setting("card_to_card_enabled", "1") == "1",
+            card_auto_enabled=db.get_setting("card_to_card_auto_enabled", "0") == "1",
+            amount=order["final_price"],
+            db=db,
+            allowed_methods=cart.order_methods(db, order["id"]),
+            noapay_enabled=noapay_payment.noapay_payment_available(db),
+            blupal_enabled=blupal_payment.blupal_payment_available(db),
+            extra_gateways=extra_gateway_payment.available_keys(db, full_access_bot),
+            user_id=order["user_id"],
+            free_callback="cart_free" if db.is_senior_admin(order["user_id"]) else None,
+        )
+
+    register_cart_handlers(router, db, _cart_payment_kb,
+                           lambda bot, order_id: _notify_admins_of_order(bot, order_id))
 
 
     @router.message(Command("language"))
@@ -789,6 +818,8 @@ def create_user_router(db, is_main_bot: bool = True, bot_manager=None) -> Router
                 await wheel_of_fortune(message, bot)
             elif action == "__open_buy__":
                 await show_categories(message, state)
+            elif action == "__open_support__":
+                await contact_start(message, state)
             elif action.startswith("__open_product__:"):
                 await _open_product_from_deeplink(message, state, int(action.split(":", 1)[1]))
             elif action == "__open_svc__":
@@ -1343,6 +1374,8 @@ def create_user_router(db, is_main_bot: bool = True, bot_manager=None) -> Router
                     post_start_actions.append(f"__open_product__:{int(prod_part)}")
             elif token == "svc":
                 post_start_actions.append("__open_svc__")
+            elif token == "support":
+                post_start_actions.append("__open_support__")
             elif token == "wallet":
                 post_start_actions.append("__open_wallet__")
             elif token == "invite":
@@ -1760,6 +1793,9 @@ def create_user_router(db, is_main_bot: bool = True, bot_manager=None) -> Router
             "📦 {name}\n💰 قیمت واحد: {price} تومان\n📝 توضیحات: {description}\n",
         ).format(name=product["name"], price=price_label_plain(product, unit_price, suffix=""), description=product["description"] or "---")
         text += stock_line
+        terms = refund_policy.describe(db.product_refund_policy(product))
+        if terms:
+            text += tr(terms) + "\n"
         if "product_kind" in product.keys() and product["product_kind"] == "panel_account":
             text += db.get_text("handlers_user.product.panel_account_line", "🔑 تحویل: اطلاعات ورود پنل (آدرس، یوزر و پسورد)\n")
         if product["is_auto_provision"] and (product["auto_provision_volume_gb"] or product["duration_days"]):
@@ -1875,6 +1911,7 @@ def create_user_router(db, is_main_bot: bool = True, bot_manager=None) -> Router
         stock = (await asyncio.to_thread(db.count_available_configs, product_id))
         if product["is_auto_provision"]:
             stock = max(stock, 999)
+        await asyncio.to_thread(db.touch_purchase_intent, call.from_user.id)
         wallet_credit = (await asyncio.to_thread(db.get_wallet_credit, call.from_user.id))
         if not product["is_auto_provision"] and stock <= 0:
             text = _product_confirm_text(product, 1, stock, wallet_credit)
@@ -2216,6 +2253,42 @@ def create_user_router(db, is_main_bot: bool = True, bot_manager=None) -> Router
 
     async def _notify_admins_of_order(bot: Bot, order_id: int, receipt_file_id: str = None, receipt_type: str = "photo", ai_note: str = None, ai_available: bool = True, ai_rejected_note: str = None):
         order = (await asyncio.to_thread(db.get_order, order_id))
+
+        if order["is_cart"]:
+            user_row = (await asyncio.to_thread(db.get_user, order["user_id"]))
+            username = user_row["username"] if user_row else ""
+            first_name = user_row["first_name"] if user_row else ""
+            caption = (
+                f"🧾 سفارش سبد خرید #{order_id}\n"
+                f"👤 کاربر: {escape_html(first_name)} (@{escape_html(username) or '---'})\n"
+                f"🆔 آیدی عددی: {order['user_id']}\n"
+                f"{await _user_purchase_info_line(user_row)}"
+                f"{escape_html(await asyncio.to_thread(cart.summary_text, db, order_id))}\n"
+            )
+            if order["discount_amount"]:
+                caption += f"🎟 تخفیف کد: {order['discount_amount']:,} تومان\n"
+            if order["wallet_used"]:
+                caption += f"👛 استفاده از کیف پول: {order['wallet_used']:,} تومان\n"
+            caption += f"💵 مبلغ قابل پرداخت: {order['final_price']:,} تومان"
+            reply_markup = (kb.order_review_kb(order_id, order["user_id"]) if order["status"] == "pending"
+                            else kb.user_quick_actions_kb(order["user_id"]))
+            if ai_rejected_note:
+                caption += "\n\n" + ai_rejected_note
+            elif receipt_file_id:
+                caption += "\n\n" + (await _admin_card_hint_line(order["user_id"])) + _ai_note_line(ai_note, ai_available)
+            if await _report_order_to_group(bot, order_id, caption, reply_markup, receipt_file_id, receipt_type):
+                return
+            for admin_id in (await asyncio.to_thread(db.list_admins)):
+                if receipt_file_id:
+                    factory = lambda aid=admin_id: _send_receipt_to_admin(
+                        bot, aid, receipt_file_id, receipt_type, caption, reply_markup
+                    )
+                else:
+                    factory = lambda aid=admin_id: bot.send_message(aid, caption, reply_markup=reply_markup)
+                sent = await _send_admin_notification(bot, admin_id, factory, "سفارش سبد خرید", order_id)
+                if sent:
+                    (await asyncio.to_thread(db.set_order_admin_message, order_id, admin_id, sent.message_id))
+            return
 
         if order["is_custom_config"]:
             user_row = (await asyncio.to_thread(db.get_user, order["user_id"]))
@@ -2665,6 +2738,7 @@ def create_user_router(db, is_main_bot: bool = True, bot_manager=None) -> Router
         if not product or not product["is_active"]:
             await call.answer(db.get_text("handlers_user.product.currently_unavailable", "این محصول در حال حاضر موجود نیست."), show_alert=True)
             return
+        await asyncio.to_thread(db.touch_purchase_intent, call.from_user.id)
         if await asyncio.to_thread(db.product_buy_blocked, product):
             await call.answer(tr("⛔️ خرید جدید این محصول در حال حاضر غیرفعال است."), show_alert=True)
             return
@@ -4981,7 +5055,7 @@ def create_user_router(db, is_main_bot: bool = True, bot_manager=None) -> Router
                     items.append({"cb_id": f"o{o['id']}", "kind": "order", "label": label, "order": o, "_ts": order_ts})
                 continue
             product = db.get_product(o["product_id"])
-            pname = product["name"] if product else "نامشخص"
+            pname = product["name"] if product else ("🛒 سبد خرید" if o["is_cart"] else "نامشخص")
             qty = o["quantity"] or 1
             base_label = f"{_MO_STATUS_ICON.get(o['status'], '')} #{o['id']} {pname}" + (f" ×{qty}" if qty > 1 else "")
             if o["status"] == "approved":
@@ -5109,6 +5183,7 @@ def create_user_router(db, is_main_bot: bool = True, bot_manager=None) -> Router
             "is_test": cc["source"] == "test",
             "is_gift": cc["source"] in ("welcome_gift", "gift"),
             "is_invoiceable": bool(cc["order_id"]),
+            "returnable": bool(cc["refund_policy"]),
             "can_add_users": ul.service_upgrade_info(db, cc) is not None,
             "is_payg": bool(item.get("payg")),
             "can_renew": not db.custom_config_renew_blocked(cc),
@@ -5529,6 +5604,35 @@ def create_user_router(db, is_main_bot: bool = True, bot_manager=None) -> Router
             if not account or account.get("status") == "deleted":
                 await call.answer("حساب پیدا نشد یا متعلق به شما نیست.", show_alert=True)
                 return
+            target = return_target(db, account, call.from_user.id) if action.startswith("delete") else None
+            if target and target[0] == "custom":
+                quote = await quote_service_refund(db, db.get_custom_config_owned(target[1], call.from_user.id),
+                                                   call.from_user.id, reseller_backend)
+                markup = kb.my_order_delete_confirm_kb(f"x{target[1]}")
+                await _safe_edit(call.message, "⚠️ آیا مطمئن هستید؟ کل این سرویس حذف می‌شود.\n\n"
+                                 + refund_quote_text(quote), reply_markup=markup)
+                await call.answer()
+                return
+            if target and action == "delete_confirm":
+                quote, removed, refunded, name = await return_node_service(db, target[1], call.from_user.id)
+                if not removed:
+                    await call.answer(tr(BLOCKED_TEXT), show_alert=True)
+                    return
+                if refunded > 0:
+                    await report_router.notify(call.bot, db, "refund", report_router.build_refund_event(
+                        call.from_user.id, name, quote, refunded, "ربات"))
+                await call.answer(tr(f"✅ سرویس حذف شد. {refund_result_text(quote, refunded)}"), show_alert=True)
+                await _show_my_orders_list(call.message, call.from_user.id, edit=True)
+                return
+            if target and action == "delete":
+                quote = await quote_node_refund(db, target[1], call.from_user.id)
+                markup = InlineKeyboardMarkup(inline_keyboard=[[
+                    InlineKeyboardButton(text="⚠️ تایید حذف", callback_data=f"mo_ssh_action:{account_row_id}:delete_confirm"),
+                    InlineKeyboardButton(text="لغو", callback_data="mo_back")]])
+                await _safe_edit(call.message, "⚠️ آیا مطمئن هستید؟ کل این سرویس حذف می‌شود.\n\n"
+                                 + refund_quote_text(quote), reply_markup=markup)
+                await call.answer()
+                return
             if action == "delete":
                 confirm_markup = InlineKeyboardMarkup(inline_keyboard=[[
                     InlineKeyboardButton(text="⚠️ تایید حذف", callback_data=f"mo_ssh_action:{account_row_id}:delete_confirm"),
@@ -5887,11 +5991,12 @@ def create_user_router(db, is_main_bot: bool = True, bot_manager=None) -> Router
 
     @router.callback_query(F.data.startswith("mo_del:"))
     async def cb_my_orders_delete_ask(call: CallbackQuery):
-        if (await asyncio.to_thread(db.get_setting, "svc_show_delete", "1")) != "1":
-            await call.answer(db.get_text('handlers_user.auto_b151f395', 'این قابلیت غیرفعال است.'), show_alert=True)
-            return
         cb_id = call.data.split(":", 1)[1]
         item = _find_my_orders_item(call.from_user.id, cb_id)
+        returnable = bool(item and item["kind"] == "custom" and item["custom"]["refund_policy"])
+        if not returnable and (await asyncio.to_thread(db.get_setting, "svc_show_delete", "1")) != "1":
+            await call.answer(db.get_text('handlers_user.auto_b151f395', 'این قابلیت غیرفعال است.'), show_alert=True)
+            return
         if not item or item["kind"] not in ("config", "custom"):
             await call.answer(db.get_text('handlers_user.auto_848eae5d', 'این مورد یافت نشد (شاید قبلاً حذف شده).'), show_alert=True)
             await _show_my_orders_list(call.message, call.from_user.id, edit=True)
@@ -5938,6 +6043,9 @@ def create_user_router(db, is_main_bot: bool = True, bot_manager=None) -> Router
                 await call.answer(db.get_text('handlers_user.auto_dd15f4d3', 'این کانفیگ یافت نشد (شاید قبلاً حذف شده).'), show_alert=True)
             else:
                 quote = await quote_service_refund(db, cc_row, user_tg_id, reseller_backend)
+                if not await remove_service_extras(db, cc_row, user_tg_id, quote):
+                    await call.answer(tr(BLOCKED_TEXT), show_alert=True)
+                    return
                 panel_deleted = False
                 if cc_row["panel_server_id"]:
                     server = (await asyncio.to_thread(db.get_panel_server, cc_row["panel_server_id"]))
@@ -5950,6 +6058,9 @@ def create_user_router(db, is_main_bot: bool = True, bot_manager=None) -> Router
                                 "حذف کاربر «%s» از پنل سرور #%s ناموفق بود؛ در هر صورت از لیست کاربر حذف می‌شود.",
                                 cc_row["username"], cc_row["panel_server_id"],
                             )
+                if blocks_delete(quote, panel_deleted):
+                    await call.answer(tr(BLOCKED_TEXT), show_alert=True)
+                    return
                 from multi_target import delete_linked_panel_users
                 await delete_linked_panel_users(db, item_id)
                 removed = (await asyncio.to_thread(

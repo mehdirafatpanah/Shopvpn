@@ -9,6 +9,7 @@ from i18n import tr
 """
 
 import renewal_rules
+import refund_policy
 import os
 import re
 import secrets
@@ -77,6 +78,7 @@ import dedicated_sub
 import admin_links
 import admin_panel_migration
 import admin_update
+import admin_donate
 import admin_campaign
 import admin_channel_plan
 import admin_channel_engage
@@ -2088,6 +2090,55 @@ def create_admin_router(db, is_main_bot: bool = True, bot_manager=None) -> Route
             return await message.answer(tr("با این درصد قیمت تغییری نمی‌کند. درصد بزرگ‌تری وارد کنید."))
         await _ask_discount_days(message, state, product, value, percent)
 
+    _REFUND_PRESETS = {
+        "full_hours": [0, 24, 48, 72, 168],
+        "full_max_gb": [0, 0.5, 1, 2, 5],
+        "usage_hours": [0, 72, 168, 360, 720, -1],
+        "basis": list(refund_policy.BASIS_LABELS),
+    }
+
+    async def _show_refund_policy(call: CallbackQuery, product):
+        policy = refund_policy.normalize(product["refund_policy"])
+        back_cb = f"adm_prod_cat:{product['category_id']}" if product["category_id"] is not None else "adm_products"
+        text = f"🛡 مرجوعی هوشمند «{product['name']}»\n\nبا لمس هر گزینه مقدار بعدی ذخیره می‌شود و فقط روی خریدهای بعدی اثر دارد.\n\n"
+        text += refund_policy.describe(policy) or "مرجوعی این محصول خاموش است."
+        await safe_edit(call, tr(text), reply_markup=kb.admin_refund_policy_kb(product["id"], policy, back_cb))
+
+    @router.callback_query(F.data.startswith("adm_prodrf:"))
+    async def cb_admin_prod_refund(call: CallbackQuery):
+        if not senior_admin_only(call.from_user.id):
+            return await deny_mid(call)
+        product_id = callback_id(call.data, "adm_prodrf")
+        product = (await asyncio.to_thread(db.get_product, product_id)) if product_id is not None else None
+        if not product or not product["is_auto_provision"]:
+            return await call.answer(tr("⚠️ این محصول خودکار نیست."), show_alert=True)
+        await _show_refund_policy(call, product)
+        await call.answer()
+
+    @router.callback_query(F.data.startswith("adm_prodrf_t:"))
+    async def cb_admin_prod_refund_cycle(call: CallbackQuery):
+        if not senior_admin_only(call.from_user.id):
+            return await deny_mid(call)
+        try:
+            _, pid_s, key = call.data.split(":")
+            product_id, presets = int(pid_s), _REFUND_PRESETS[key]
+        except (ValueError, KeyError):
+            return await call.answer(tr("❌ درخواست نامعتبر است."), show_alert=True)
+        product = await asyncio.to_thread(db.get_product, product_id)
+        if not product or not product["is_auto_provision"]:
+            return await call.answer(tr("⚠️ این محصول خودکار نیست."), show_alert=True)
+        policy = refund_policy.normalize(product["refund_policy"]) or {
+            "full_hours": 0, "full_max_gb": 0, "usage_hours": 0, "basis": "max"}
+        if key in ("full_max_gb", "basis") and not (policy["full_hours"] or policy["usage_hours"]):
+            return await call.answer(tr("اول یکی از دو نوع بازگشت را روشن کنید."), show_alert=True)
+        current = policy[key]
+        policy[key] = presets[(presets.index(current) + 1) % len(presets)] if current in presets else presets[0]
+        await asyncio.to_thread(db.set_product_refund_policy, product_id, policy)
+        await asyncio.to_thread(db.log_admin_action, call.from_user.id, "product_refund_policy",
+                                f"#{product_id}: {refund_policy.dumps(policy)}")
+        await _show_refund_policy(call, await asyncio.to_thread(db.get_product, product_id))
+        await call.answer()
+
     def _prod_renew_rules_view(product):
         rules = renewal_rules.product_rules(product)
         back_cb = f"adm_prod_cat:{product['category_id']}" if product["category_id"] is not None else "adm_products"
@@ -4092,6 +4143,19 @@ def create_admin_router(db, is_main_bot: bool = True, bot_manager=None) -> Route
         if order["status"] != "pending":
             await call.answer(db.get_text('handlers_admin.auto_30ff7b82', 'این سفارش قبلاً بررسی شده است.'), show_alert=True)
             return
+        if order["is_cart"]:
+            await call.answer()
+            import payment_delivery
+            result = await payment_delivery.finalize_paid_order(db, bot, order_id)
+            await asyncio.to_thread(db.log_admin_action, call.from_user.id, "order_approve",
+                                    f"سبد خرید #{order_id} | کاربر {order['user_id']} | مبلغ: {order['final_price']:,}")
+            try:
+                await call.message.edit_reply_markup(reply_markup=None)
+            except Exception:
+                pass
+            await call.message.reply(result)
+            return
+
         if not (await asyncio.to_thread(db.claim_order, order_id)):
             await call.answer(db.get_text('handlers_admin.auto_30ff7b82', 'این سفارش قبلاً بررسی شده است.'), show_alert=True)
             return
@@ -18916,6 +18980,7 @@ def create_admin_router(db, is_main_bot: bool = True, bot_manager=None) -> Route
         admin_panel_migration.register(router, db, senior_admin_only, deny_mid, replace_admin_view)
     if is_main_bot:
         admin_update.register(router, db, senior_admin_only, deny_mid, replace_admin_view)
+        admin_donate.register(router, db, senior_admin_only, deny_mid)
     admin_channel_posts.register(router, db, senior_admin_only, deny_mid)
     admin_channel_engage.register(router, db, senior_admin_only, deny_mid)
     admin_post_brand.register(router, db, senior_admin_only, deny_mid)

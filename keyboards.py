@@ -28,6 +28,7 @@ from config import MINIAPP_URL
 from panel_providers import PANEL_TYPE_LABELS, INBOUND_SELECT_PANEL_TYPES, PROVIDERS
 from database import MENU_BUTTON_META, ACCOUNT_TOGGLE_KEYS
 from i18n import tr
+import refund_policy
 
 
 # ---------------------------------------------------------------------------
@@ -417,6 +418,7 @@ def categories_kb(db, categories, is_main_bot: bool = True, show_payg: bool = Fa
         category_style = (cat["button_color"] if "button_color" in cat.keys() else None) or ""
         category_style = category_style if category_style in ("primary", "success", "danger") else None
         rows.append([InlineKeyboardButton(text=label, callback_data=f"cat:{cat['id']}", style=category_style)])
+    rows.append([InlineKeyboardButton(text=tr("🛒 سبد خرید"), callback_data="cart_view")])
     back_text = db.get_setting("btn_buy_back_text", "⬅️ بازگشت")
     rows.append([_styled_inline(db, back_text, "back_main", "btn_buy_back_style")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
@@ -556,6 +558,7 @@ def product_confirm_kb(db, product_id, quantity: int = 1, max_qty: int = 1, bulk
             rows.append(bulk_row)
     for key in order:
         rows.append([_PRODUCT_CONFIRM_BUILDERS[key](db, product_id, quantity)])
+    rows.append([InlineKeyboardButton(text=tr("🛒 افزودن به سبد خرید"), callback_data=f"cart_add:{product_id}:{quantity}")])
     if users_change:
         rows.append([InlineKeyboardButton(text=tr("👥 تغییر تعداد کاربر"), callback_data=f"buy_users_pick:{product_id}")])
     rows.append([_styled_inline(db, back_text, _product_back_cb(db, product_id), "btn_buy_back_style")])
@@ -703,7 +706,7 @@ def service_detail_kb(db, cb_id: str, kind: str, deletable: bool, show_links: bo
                        enabled: bool = True, auto_renew: bool = False, is_test: bool = False,
                        can_add_users: bool = False, is_invoiceable: bool = False,
                        is_gift: bool = False, is_payg: bool = False,
-                       can_renew: bool = True, user_links_cb: str = None) -> InlineKeyboardMarkup:
+                       can_renew: bool = True, user_links_cb: str = None, returnable: bool = False) -> InlineKeyboardMarkup:
     """دکمه‌های صفحه‌ی جزئیات یک سرویس.
     kind == 'custom' (کاربر واقعی روی پنل): هر سه نوع تمدید + قطع دسترسی +
     بروزرسانی + کیوآر + فعال/غیرفعال + تغییر نام + تمدید خودکار + انتقال +
@@ -776,8 +779,9 @@ def service_detail_kb(db, cb_id: str, kind: str, deletable: bool, show_links: bo
             add("svc_qr", "⬜ کیوآر کانفیگ", f"svc_qr:{cb_id}")
         if show_links and on("svc_show_links"):
             add("svc_links", "📋 کانفیگ‌های تکی", f"mo_links:{cb_id}")
-    if deletable and on("svc_show_delete"):
-        add("svc_delete", "🗑 حذف کامل این سرویس", f"mo_del:{cb_id}")
+    if deletable and (returnable or on("svc_show_delete")):
+        add("svc_delete", "↩️ مرجوعی و حذف سرویس" if returnable else "🗑 حذف کامل این سرویس", f"mo_del:{cb_id}",
+            allow_text=not returnable)
     rows = _layout_group_rows(db, "svc_detail", entries, default_rows=USER_SCREENS["svc_detail"]["default_rows"])
     if user_links_cb:
         rows.insert(0, [InlineKeyboardButton(text=tr("👥 لینک ساب هر کاربر"), callback_data=user_links_cb)])
@@ -2465,6 +2469,9 @@ def admin_panel_kb(db, is_main_bot: bool = True) -> InlineKeyboardMarkup:
         button = _styled_inline(db, label, f"adm_hub:{cat_key}", f"catlbl_{cat_key}_style")
         entries.append((cat_key, label, button))
     rows = _layout_group_rows(db, "admin_categories", entries, wide_pack=True)
+    if is_main_bot:
+        # حمایت از سازنده: کلید مستقل و تمام‌عرض در صفحه‌ی اول پنل، نه داخل هاب‌ها
+        rows.insert(0, [InlineKeyboardButton(text=tr("❤️ حمایت از پروژه"), callback_data="adm_donate")])
     rows.append([InlineKeyboardButton(text=tr("🔎 جستجوی تنظیمات"), callback_data="adm_search")])
     rows.append([InlineKeyboardButton(text=tr("⬅️ بازگشت"), callback_data="adm_exit_panel")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
@@ -3554,6 +3561,8 @@ def admin_products_list_kb(db, products, category_id=None) -> InlineKeyboardMark
                 edit_row.insert(0, InlineKeyboardButton(text=tr("🔌 تغییر پنل/اینباند"), callback_data=f"adm_prod_srv:{p['id']}"))
             rows.append(edit_row)
             rows.append([InlineKeyboardButton(text=tr("🔄 قوانین تمدید کامل"), callback_data=f"adm_prodrr:{p['id']}")])
+            if not p["provision_ssh_node_id"]:
+                rows.append([InlineKeyboardButton(text=tr("🛡 مرجوعی هوشمند"), callback_data=f"adm_prodrf:{p['id']}")])
             if p["provision_server_id"] or p["provision_ssh_node_id"]:
                 _first = p["start_on_first_use"] if "start_on_first_use" in p.keys() else None
                 _first_label = "⏱ شروع زمان: از اولین اتصال" if _first == 1 else ("⏱ شروع زمان: از لحظه خرید" if _first == 0 else "⏱ شروع زمان: طبق تنظیم پنل")
@@ -3653,6 +3662,22 @@ def admin_product_src_duration_kb(product_id: int, server_id: int, volume_gb: in
         [InlineKeyboardButton(text=tr("♾ نامحدود"), callback_data=f"adm_prod_src_dur:{product_id}:{server_id}:{volume_gb}:unlimited")],
         [InlineKeyboardButton(text=tr("⬅️ بازگشت"), callback_data=f"adm_prod_src:{product_id}")],
     ])
+
+
+def admin_refund_policy_kb(product_id: int, policy, back_cb: str) -> InlineKeyboardMarkup:
+    p = policy or {"full_hours": 0, "full_max_gb": 0, "usage_hours": 0, "basis": "max"}
+    usage = p["usage_hours"]
+    rows = [
+        ("full_hours", "بازگشت کامل", f"{p['full_hours']} ساعت" if p["full_hours"] else "خاموش"),
+        ("full_max_gb", "سقف مصرف بازگشت کامل", f"{p['full_max_gb']:g} گیگ" if p["full_max_gb"] else "بدون سقف"),
+        ("usage_hours", "بازگشت با کسر مصرف",
+         "تا پایان سرویس" if usage == -1 else (f"تا {usage} ساعت" if usage else "خاموش")),
+        ("basis", "مبنای کسر", refund_policy.BASIS_LABELS[p["basis"]]),
+    ]
+    keyboard = [[InlineKeyboardButton(text=tr(f"{label}: {value}"), callback_data=f"adm_prodrf_t:{product_id}:{key}")]
+                for key, label, value in rows]
+    keyboard.append([InlineKeyboardButton(text=tr("⬅️ بازگشت"), callback_data=back_cb)])
+    return InlineKeyboardMarkup(inline_keyboard=keyboard)
 
 
 def admin_renew_rules_kb(rules, tgl_prefix: str, done_cb: str, done_text: str, back_cb: str = None) -> InlineKeyboardMarkup:

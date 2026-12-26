@@ -11,6 +11,7 @@ finalize_paid_topup داشت. تفاوت‌ها فقط در نام لاگر بو
 """
 import logging
 
+import cart
 from config_delivery import deliver_config_to_user
 from panel_providers import get_provider
 from reseller_auto_provision import provision_auto_config, ProvisionError
@@ -32,6 +33,9 @@ async def finalize_paid_order(db, bot, order_id: int, notify_admins_fn=None) -> 
         return tr("✅ این سفارش قبلاً بررسی و تحویل داده شده است.")
     if not db.claim_order(order_id):
         return tr("✅ این سفارش قبلاً بررسی و تحویل داده شده است.")
+
+    if order["is_cart"]:
+        return await cart.deliver_cart(db, bot, order, notify_admins_fn)
 
     if order["lootbox_type_id"]:
         # خرید «صندوق شانس» مثل یک محصول: بعد از پرداخت (هر روشی)، صندوق‌ها همان لحظه به کاربر تحویل می‌شوند.

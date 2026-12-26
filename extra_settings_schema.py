@@ -674,6 +674,16 @@ EXTRA_SETTINGS_GROUPS: List[Dict[str, Any]] = [
         ],
     },
     {
+        "id": "abandoned_reminder", "title": "🛎 یادآور خرید ناتمام", "web": True, "mini": True,
+        "fields": [
+            _b("abandoned_reminder_enabled", "فعال بودن", "0"),
+            _n("abandoned_reminder_minutes", "ارسال پس از چند دقیقه بدون پرداخت", "30", min=1),
+            _n("abandoned_reminder_cooldown_hours", "حداقل فاصله‌ی دو یادآوری به یک کاربر (ساعت)", "24", min=1),
+            _ta("abandoned_reminder_text", "متن پیام (خالی = متن پیش‌فرض)", ""),
+            _t("abandoned_reminder_button", "متن دکمه‌ی پشتیبانی (خالی = پیش‌فرض)", ""),
+        ],
+    },
+    {
         "id": "bot_slash_menu", "title": "⌨️ منوی دستورهای «/»", "web": False, "mini": False, "bot": True,
         "fields": [
             _b("bot_slash_menu_enabled", "نمایش منوی دستورهای «/» در تلگرام", "1"),

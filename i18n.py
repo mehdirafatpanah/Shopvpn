@@ -942,6 +942,9 @@ _PAYG_TRANSLATIONS = {
     },
 }
 
+_TRANSLATIONS.setdefault("en", {}).update({"❤️ حمایت از پروژه": "❤️ Support the project"})
+
+
 def tr(text: str, language: Optional[str] = None) -> str:
     if text is None:
         return text

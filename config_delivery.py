@@ -330,18 +330,98 @@ def user_links_messages(links: list, L=None) -> list:
     return messages
 
 
-def grouped_user_links(db, links: list, user_tg_id: int = None):
-    """اگر همه‌ی لینک‌ها لینک کاربرانِ W-UI باشند، پیام‌های تجمیعی؛ وگرنه None."""
-    if db is None or len(links) < 2 or not _delivery_flags(db)[0]:
-        return None
+def service_link_groups(db, links: list) -> list:
+    """Group the per-user links of one W-UI service together; every other link stays alone."""
+    groups, by_config = [], {}
+    merge = db is not None and _delivery_flags(db)[0]
+    for link in links:
+        row = None
+        if merge:
+            try:
+                row = db.ds_user_link_by_upstream(dedicated_sub.upstream_for_link(db, link))
+            except Exception:
+                logger.warning("تشخیص لینک کاربران ناموفق بود.", exc_info=True)
+        if row is None:
+            groups.append([link])
+        elif row["config_id"] in by_config:
+            by_config[row["config_id"]].append(link)
+        else:
+            by_config[row["config_id"]] = group = [link]
+            groups.append(group)
+    return groups
+
+
+def _panel_type_for_link(db, link: str) -> str:
     try:
-        if not all(db.ds_user_link_by_upstream(link) is not None for link in links):
-            return None
-        shown = [dedicated_sub.dedicated_link_for_upstream(db, link) for link in links]
+        upstream = dedicated_sub.upstream_for_link(db, link)
+        cc = db.ds_find_config_by_sub_url(upstream)
+        if cc is None:
+            user = db.ds_user_link_by_upstream(upstream)
+            cc = db.ds_get_config(user["config_id"]) if user is not None else None
+        server = db.get_panel_server(int(cc["panel_server_id"])) if cc is not None and cc["panel_server_id"] else None
+        return str(server["panel_type"] or "") if server else ""
     except Exception:
-        logger.warning("ساخت پیام تجمیعی لینک کاربران ناموفق بود.", exc_info=True)
+        logger.debug("تشخیص پنل از روی لینک ناموفق بود.", exc_info=True)
+        return ""
+
+
+def _delivery_template(db, provider_key: str) -> str:
+    template = (db.get_setting(f"delivery_message_template_{provider_key}", "") or "").strip()
+    return template or (db.get_setting("delivery_message_template_default", "") or "").strip()
+
+
+def _format_template(template: str, values: dict):
+    try:
+        text = template.format_map(values)
+    except (KeyError, ValueError, IndexError, AttributeError, TypeError):
+        logger.warning("قالب تحویل نامعتبر است؛ از قالب پیش‌فرض استفاده شد.")
         return None
-    return user_links_messages(shown, lambda t: localized(t, db, user_tg_id))
+    return text if text.strip() else None
+
+
+def _user_block(links: list, L, code: bool) -> str:
+    parts = []
+    for number, link in enumerate(links, start=1):
+        label = _USER_ORDINALS[number - 1] if number <= len(_USER_ORDINALS) else str(number)
+        url = f"<code>{_h(link)}</code>" if code else _h(link)
+        parts.append(f"👤 {L('کاربر ' + label)}:\n{url}")
+    return "\n\n".join(parts)
+
+
+async def prepare_group_delivery(links: list, product_name: str, idx: int, total: int,
+                                 db, user_tg_id: int = None, panel_type: str = "") -> tuple:
+    """One templated (caption, extras) message for all user links of a single service."""
+    L = (lambda t: localized(t, db, user_tg_id)) if user_tg_id is not None else (lambda t: t)
+    upstreams = [dedicated_sub.upstream_for_link(db, link) for link in links]
+    shown = [dedicated_sub.dedicated_link_for_upstream(db, url) for url in upstreams]
+    services = [await collect_service_info(url, product_name) for url in upstreams]
+    svc = dict(services[0])
+    info = await panel_sub_info(db, upstreams[0])
+    if info:
+        total_bytes = int(info.get("total") or 0)
+        svc.update({"volume": _format_volume(total_bytes), "duration": _format_duration(info.get("expire")),
+                    "total_bytes": total_bytes, "expire_ts": info.get("expire"),
+                    "used_bytes": int(info.get("upload") or 0) + int(info.get("download") or 0)})
+    _, individual_on = _delivery_flags(db)
+    svc["configs"] = [c for s in services for c in s["configs"]] if individual_on else []
+    user = db.ds_user_link_by_upstream(upstreams[0])
+    username = str(user["username"] or "") if user is not None else ""
+    values = {k: html_lib.escape(str(v)) for k, v in
+              template_param_values(svc, product_name, idx, total, username).items()}
+    panel_type = _panel_type_for_link(db, links[0]) or panel_type or "wui"
+    key = re.sub(r"[^a-z0-9_]+", "_", panel_type.lower()).strip("_") or "wui"
+
+    def render(template: str):
+        current = dict(values)
+        for name, urls in (("subscription_url", shown), ("subscription_link", shown), ("raw_link", upstreams)):
+            template = template.replace("<code>{%s}</code>" % name, "{_coded_%s}" % name)
+            current["_coded_" + name] = _user_block(urls, L, True)
+            current[name] = _user_block(urls, L, False)
+        return _format_template(template, current)
+
+    custom = _delivery_template(db, key)
+    text = (render(custom) if custom else None) or render(default_delivery_template(key))
+    return split_custom_delivery_text(text)
 
 
 def _delivery_flags(db) -> tuple:
@@ -582,29 +662,55 @@ def default_delivery_template(key: str) -> str:
             "💝 config : <code>{config_links}</code></blockquote>\n\n" + _TPL_FOOT)
 
 
+_TAG_RE = re.compile(r"<(/?)([a-zA-Z][\w-]*)([^>]*)>")
+
+
+def _balance_tags(pieces: list) -> list:
+    """Close tags left open at the end of each piece and reopen them in the next one."""
+    out, stack = [], []
+    for piece in pieces:
+        text = "".join(tag for _, tag in stack) + piece
+        for closing, name, attrs in _TAG_RE.findall(piece):
+            name = name.lower()
+            if not closing:
+                stack.append((name, f"<{name}{attrs}>"))
+            elif stack and stack[-1][0] == name:
+                stack.pop()
+        out.append(text + "".join(f"</{name}>" for name, _ in reversed(stack)))
+    return out
+
+
 def split_custom_delivery_text(text: str):
     """متن قالب سفارشی را به (کپشن ≤۱۰۲۴ نویسه، [پیام‌های بعدی]) تقسیم می‌کند تا ارسال عکس QR خطا ندهد."""
     text = str(text or "").strip()
     if _visible_len(text) <= CAPTION_LIMIT:
         return text, []
-    parts = [p for p in re.split(r"\n\n+", text) if p.strip()]
-    caption, rest = "", []
-    for p in parts:
-        if not rest and _visible_len((caption + "\n\n" + p) if caption else p) <= CAPTION_LIMIT:
-            caption = (caption + "\n\n" + p) if caption else p
+    units = []
+    for paragraph in (p for p in re.split(r"\n\n+", text) if p.strip()):
+        if _visible_len(paragraph) <= CAPTION_LIMIT:
+            units.append(("\n\n", paragraph))
+            continue
+        separator = "\n\n"
+        for line in paragraph.split("\n"):
+            while len(line) > CHUNK_LIMIT:
+                units.append((separator, line[:CHUNK_LIMIT]))
+                line, separator = line[CHUNK_LIMIT:], ""
+            units.append((separator, line))
+            separator = "\n"
+    pieces, current = [], ""
+    for separator, unit in units:
+        limit = CHUNK_LIMIT if pieces else CAPTION_LIMIT
+        candidate = current + separator + unit if current else unit
+        if current and _visible_len(candidate) > limit:
+            pieces.append(current)
+            current = unit
         else:
-            rest.append(p)
-    if not caption:  # بند اول به‌تنهایی بلند است
-        caption, rest = parts[0][:CAPTION_LIMIT - 1], ([parts[0][CAPTION_LIMIT - 1:]] + parts[1:])
-    chunks, cur, cur_len = [], [], 0
-    for p in rest:
-        ln = _visible_len(p) + 2
-        if cur and cur_len + ln > CHUNK_LIMIT:
-            chunks.append("\n\n".join(cur)); cur, cur_len = [], 0
-        cur.append(p[:CHUNK_LIMIT]); cur_len += ln
-    if cur:
-        chunks.append("\n\n".join(cur))
-    return caption, chunks
+            current = candidate
+    pieces.append(current)
+    if _visible_len(pieces[0]) > CAPTION_LIMIT:
+        pieces[0:1] = [pieces[0][:CAPTION_LIMIT], pieces[0][CAPTION_LIMIT:]]
+    pieces = _balance_tags(pieces)
+    return pieces[0], pieces[1:]
 
 
 def _format_used(n):
@@ -704,10 +810,9 @@ async def prepare_delivery(link: str, product_name: str, idx: int, total: int,
             alternates = []
     # Per-provider custom delivery text. Empty template keeps the full legacy rich message.
     if db is not None:
+        panel_type = await asyncio.to_thread(_panel_type_for_link, db, link) or panel_type
         provider_key = re.sub(r"[^a-z0-9_]+", "_", str(panel_type or svc.get("protocol") or "default").lower()).strip("_") or "default"
-        template = (await asyncio.to_thread(db.get_setting, f"delivery_message_template_{provider_key}", "") or "").strip()
-        if not template:
-            template = (await asyncio.to_thread(db.get_setting, "delivery_message_template_default", "") or "").strip()
+        template = await asyncio.to_thread(_delivery_template, db, provider_key)
         if template:
             username, raw_link = "", ""
             if svc.get("is_sub"):
@@ -720,12 +825,9 @@ async def prepare_delivery(link: str, product_name: str, idx: int, total: int,
                 except Exception:
                     logger.debug("خواندن نام کاربری سرویس برای قالب تحویل ناموفق بود.", exc_info=True)
             safe_values = template_param_values(svc, product_name, idx, total, username, raw_link)
-            try:
-                custom = template.format_map({k: html_lib.escape(str(v)) for k, v in safe_values.items()})
-                if custom.strip():
-                    return split_custom_delivery_text(custom)
-            except (KeyError, ValueError, IndexError):
-                logger.warning("قالب تحویل %s نامعتبر است؛ از قالب پیش‌فرض استفاده شد.", provider_key)
+            custom = _format_template(template, {k: html_lib.escape(str(v)) for k, v in safe_values.items()})
+            if custom:
+                return split_custom_delivery_text(custom)
     if db is not None:
         try:
             style = await asyncio.to_thread(db.get_setting, delivery_styles.STYLE_SETTING_KEY, delivery_styles.STYLE_DEFAULT)
@@ -894,10 +996,17 @@ async def _send_vpn_files(bot: Bot, user_tg_id: int, link: str, db) -> None:
         await bot.send_message(user_tg_id, localized("📎 فایل‌های اتصال این سرویس (WireGuard / OpenVPN):", db, user_tg_id))
         for f in files:
             try:
-                await bot.send_document(
-                    user_tg_id, BufferedInputFile(f["content"], filename=f["filename"]),
-                    caption=f["label"][:200],
-                )
+                for attempt in range(1, 4):
+                    try:
+                        await bot.send_document(
+                            user_tg_id, BufferedInputFile(f["content"], filename=f["filename"]),
+                            caption=f["label"][:200],
+                        )
+                        break
+                    except Exception as exc:
+                        if attempt == 3:
+                            raise
+                        await asyncio.sleep(min(float(getattr(exc, "retry_after", attempt)), 30))
             except Exception:
                 logger.warning("ارسال فایل %s به کاربر %s ناموفق بود.", f["filename"], user_tg_id, exc_info=True)
     except Exception:
@@ -1021,12 +1130,18 @@ async def deliver_config_to_user(
     if db is not None and order_id and not is_test:
         await _send_product_extras(bot, user_tg_id, db, order_id, product_name)
 
-    grouped = await asyncio.to_thread(grouped_user_links, db, links, user_tg_id)
-    for i, text in enumerate(grouped or []):
-        await _send_html(bot, user_tg_id, text,
-                         reply_markup=delivery_home_markup(db, user_tg_id) if i == len(grouped) - 1 else None)
-
-    for idx, link in enumerate([] if grouped else links, start=1):
+    groups = await asyncio.to_thread(service_link_groups, db, links)
+    total = len(groups)
+    for idx, group in enumerate(groups, start=1):
+        link = group[0]
+        if len(group) > 1:
+            caption, extras = await prepare_group_delivery(group, product_name, idx, total, db,
+                                                           user_tg_id, delivery_panel_type)
+            parts = [caption, *extras]
+            for part_no, part in enumerate(parts, start=1):
+                await _send_html(bot, user_tg_id, part,
+                                 reply_markup=delivery_home_markup(db, user_tg_id) if part_no == len(parts) else None)
+            continue
         rich_out = {} if (db is not None and rich_message.rich_allowed(db, user_tg_id)) else None
         caption, extras = await prepare_delivery(link, product_name, idx, total, db=db, user_tg_id=user_tg_id, header_text=header_text, panel_type=delivery_panel_type, rich_out=rich_out)
 
