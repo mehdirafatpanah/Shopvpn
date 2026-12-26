@@ -21,7 +21,6 @@
 """
 
 import asyncio
-import zipfile
 import re
 import io
 import json
@@ -41,7 +40,8 @@ from starlette.routing import Route
 
 import dedicated_sub as ds
 import panel_resync
-from panel_providers.wui_provider import classify_profile
+from panel_providers.base import PanelError
+from panel_providers.wui_provider import extract_config_files
 from panel_providers import get_provider
 from panel_providers.base import build_connector
 from config import DB_PATH, OWNER_ID
@@ -53,6 +53,7 @@ db = Database(DB_PATH)
 
 PAGE_TEMPLATE_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "sub_page.html")
 PAGE_UA = "v2rayNG/1.8.29"          # برای گرفتن فرمت لینک‌های تکی که صفحه‌ی وب نشان می‌دهد
+WUI_FILES_UA = "ShopSubFetch/1.0"
 MAX_BODY = 5 * 1024 * 1024
 STALE_MAX_AGE = 3600                # اگر پنل قطع بود، تا یک ساعت آخرین پاسخ سالم داده می‌شود
 VERIFY_TLS = os.getenv("DEDICATED_SUB_VERIFY_TLS", "1") != "0"
@@ -103,11 +104,22 @@ class Upstream:
         self.status, self.headers, self.body, self.fresh, self.stale = status, headers, body, fresh, stale
 
 
+async def _read_capped(resp) -> bytes:
+    """Read the whole body; StreamReader.read(n) alone may return only the first buffered chunk."""
+    chunks, size = [], 0
+    while True:
+        chunk = await resp.content.read(65536)
+        if not chunk:
+            return b"".join(chunks)
+        size += len(chunk)
+        if size > MAX_BODY:
+            raise ValueError("upstream response too large")
+        chunks.append(chunk)
+
+
 async def _http_get(url: str, ua: str) -> Tuple[int, Dict[str, str], bytes]:
     async with _session.get(url, headers={"User-Agent": ua[:200] or PAGE_UA, "Accept": "*/*"}) as resp:
-        body = await resp.content.read(MAX_BODY + 1)
-        if len(body) > MAX_BODY:
-            raise ValueError("upstream response too large")
+        body = await _read_capped(resp)
         return resp.status, {k.lower(): v for k, v in resp.headers.items()}, body
 
 
@@ -132,9 +144,7 @@ async def _config_http_get(cc, url: str, ua: str) -> Tuple[int, Dict[str, str], 
     async with aiohttp.ClientSession(connector=connector, timeout=timeout) as session:
         async with session.get(url, headers={"User-Agent": (ua or PAGE_UA)[:200], "Accept": "*/*"},
                               allow_redirects=True, max_redirects=5) as resp:
-            body = await resp.content.read(MAX_BODY + 1)
-            if len(body) > MAX_BODY:
-                raise ValueError("upstream response too large")
+            body = await _read_capped(resp)
             return resp.status, {k.lower(): v for k, v in resp.headers.items()}, body
 
 
@@ -203,6 +213,10 @@ def _clean_headers(headers: Dict[str, str]) -> Dict[str, str]:
 
 def _raw(status: int, headers: Dict[str, str], ctype: str, body: bytes) -> Response:
     resp = Response(content=body, status_code=status, headers=headers)
+    if status == 200 and (body or b"").startswith(b"PK\x03\x04"):
+        ctype = "application/zip"
+        if "content-disposition" not in resp.headers:
+            resp.headers["content-disposition"] = 'attachment; filename="configs.zip"'
     resp.headers["content-type"] = ctype
     resp.headers["x-content-type-options"] = "nosniff"
     resp.headers["x-robots-tag"] = "noindex, nofollow"
@@ -348,35 +362,29 @@ def _is_user_link(cc) -> bool:
 async def _user_link_bundle(cc, ttl: float) -> Optional[dict]:
     """فایل‌های لینک اختصاصی یک کاربر W-UI، فقط از پاسخ همان لینک (نه کل حساب)."""
     try:
-        up = await cache.get(cc["subscription_url"], PAGE_UA, ttl, fetcher=_config_fetcher(cc))
+        up = await cache.get(cc["subscription_url"], WUI_FILES_UA, ttl, fetcher=_config_fetcher(cc))
     except Exception as exc:
         log.warning("wui user link failed cc=%s: %s", cc["id"], type(exc).__name__)
         return None
     body = up.body or b""
-    if up.status != 200 or not body or ds.extract_uris(body):
+    if up.status != 200 or not body or ds.looks_like_html(up.headers, body) or ds.extract_uris(body):
+        log.warning("wui user link returned no files cc=%s status=%s", cc["id"], up.status)
         return None
-    items = []
-    if body.startswith(b"PK"):
-        try:
-            with zipfile.ZipFile(io.BytesIO(body)) as archive:
-                for info in archive.infolist()[:50]:
-                    if not info.is_dir() and info.file_size <= 1024 * 1024:
-                        items.append((info.filename.rsplit("/", 1)[-1], archive.read(info).decode("utf-8", "replace")))
-        except (zipfile.BadZipFile, RuntimeError, OSError):
-            return None
-    else:
-        items.append((f"{cc['username']}-{cc['user_no']}", body.decode("utf-8", "replace")))
+    fallback = f"{cc['username']}-{cc['user_no']}"
+    named = re.search(r'filename="?([^";]+)', up.headers.get("content-disposition") or "")
+    if named and not body.startswith(b"PK"):
+        fallback = named.group(1)
+    try:
+        files = extract_config_files(body, fallback)
+    except PanelError as exc:
+        log.warning("wui user link invalid cc=%s: %s", cc["id"], exc)
+        return None
     wg, ovpn = [], []
-    for name, text in items:
-        kind = classify_profile(name, text)
-        if kind not in _WUI_LABELS:
-            continue
-        name = re.sub(r"[^A-Za-z0-9_.-]", "_", name)
-        if "." not in name:
-            name += ".ovpn" if kind == "openvpn" else ".conf"
+    for item in files:
+        kind, name = item["kind"], item["filename"]
         target = ovpn if kind == "openvpn" else wg
         target.append({"index": len(target) + 1, "remark": f"{name.rsplit('.', 1)[0]} ({_WUI_LABELS[kind]})",
-                       "filename": name, "profile": text})
+                       "filename": name, "profile": item["text"]})
     if not wg and not ovpn:
         return None
     return {"wg": wg, "ovpn": ovpn, "vpn": [], "info": ds.parse_userinfo(up.headers.get("subscription-userinfo")),
