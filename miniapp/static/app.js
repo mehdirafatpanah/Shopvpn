@@ -299,6 +299,81 @@ function showTermsGate(text) {
   };
 }
 
+// حمایت از سازنده‌ی پروژه (دکمه‌ی شناور)
+function renderDonate(body, d) {
+  const e = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  const L = d.labels;
+  const progress = d.goal ? `
+    <div style="display:flex;justify-content:space-between;gap:8px;margin:14px 0 6px">
+      <span>${e(L.raised)}: <b dir="ltr">${e(d.raised_text)}</b></span>
+      <span>${e(L.goal)}: <b dir="ltr">${e(d.goal_text)}</b></span>
+    </div>
+    <div role="progressbar" aria-valuenow="${Number(d.percent)}" aria-valuemin="0" aria-valuemax="100" style="height:14px;border-radius:99px;overflow:hidden;background:rgba(127,127,127,.25)">
+      <div style="width:${Number(d.percent)}%;height:100%;background:linear-gradient(90deg,#22c55e,#14b8a6)"></div>
+    </div>
+    <div style="text-align:center;margin-top:6px">${Number(d.percent)}% ${d.percent >= 100 ? e(L.done) : ""}</div>`
+    : `<p>${e(L.no_goal)}</p>`;
+  body.innerHTML = `
+    <div class="banner" style="width:min(460px,100%);max-height:80vh;overflow:auto;margin:0;background:var(--tg-theme-bg-color,#111827)">
+      <button class="btn small outline" id="donate-close" style="width:auto;float:inline-end" aria-label="close">✕</button>
+      <div class="banner-title">${e(d.title)}</div>
+      <p>${e(d.description)}</p>
+      ${progress}
+      ${d.updated ? `<p style="opacity:.7;font-size:12px">${e(L.updated)}: <span dir="ltr">${e(d.updated)}</span></p>` : ""}
+      ${d.addresses.map((a, i) => `
+        <div style="margin-top:14px">
+          <div><b dir="ltr">${e(a.label)}</b></div>
+          <code dir="ltr" style="display:block;word-break:break-all;margin:6px 0;user-select:all">${e(a.address)}</code>
+          <button class="btn small outline" data-donate-copy="${i}">${e(L.copy)}</button>
+        </div>`).join("")}
+      <p style="margin-top:14px">${e(L.warning)}</p>
+      <button class="btn small outline" id="donate-refresh">${e(L.refresh)}</button>
+    </div>`;
+  body.querySelectorAll("[data-donate-copy]").forEach((b) => {
+    b.onclick = async () => {
+      try {
+        await navigator.clipboard.writeText(d.addresses[Number(b.dataset.donateCopy)].address);
+        b.textContent = L.copied;
+      } catch (_) { /* آدرس با لمس کامل انتخاب می‌شود */ }
+    };
+  });
+  body.querySelector("#donate-refresh").onclick = async () => {
+    try { renderDonate(body, await api("/api/admin/donate?refresh=1")); } catch (_) { /* همان داده‌ی قبلی */ }
+  };
+  body.querySelector("#donate-close").onclick = () => body.remove();
+}
+
+async function initDonateFab() {
+  if (TENANT_ID || document.getElementById("donate-fab")) return;
+  let d;
+  try {
+    const check = await api("/api/admin/check");
+    if (!check.is_admin || !["owner", "admin"].includes(check.admin_role)) return;
+    d = await api("/api/admin/donate");
+  } catch (_) {
+    return;
+  }
+  if (document.getElementById("donate-fab")) return;
+  const fab = document.createElement("button");
+  fab.id = "donate-fab";
+  fab.type = "button";
+  fab.setAttribute("data-no-auto-translate", "");
+  fab.textContent = d.labels.menu + (d.goal ? ` · ${d.percent}%` : "");
+  fab.style.cssText = "position:fixed;left:14px;bottom:calc(92px + env(safe-area-inset-bottom));z-index:60;width:auto;border:0;border-radius:99px;padding:10px 14px;font:inherit;font-size:13px;font-weight:700;color:#fff;background:linear-gradient(135deg,#e11d48,#f97316);box-shadow:0 8px 24px rgba(225,29,72,.4)";
+  fab.onclick = async () => {
+    document.getElementById("donate-overlay")?.remove();
+    const box = document.createElement("div");
+    box.id = "donate-overlay";
+    box.setAttribute("data-no-auto-translate", "");
+    box.style.cssText = "position:fixed;inset:0;z-index:1000;display:flex;align-items:center;justify-content:center;padding:14px;background:rgba(0,0,0,.6)";
+    box.onclick = (ev) => { if (ev.target === box) box.remove(); };
+    document.body.appendChild(box);
+    renderDonate(box, d);
+    try { d = await api("/api/admin/donate"); if (box.isConnected) renderDonate(box, d); } catch (_) { /* همان داده‌ی قبلی */ }
+  };
+  document.body.appendChild(fab);
+}
+
 async function bootstrapEntryGates() {
   try {
     const join = await api("/api/force-join-status");
@@ -315,6 +390,7 @@ async function bootstrapEntryGates() {
     // در صورت خطای موقت، خود اپ باز می‌شود و اکشن‌های حساس همچنان سمت سرور محافظت می‌شوند.
   }
   switchTab("home");
+  initDonateFab();
 }
 
 // آپلود فایل (مولتی‌پارت) - بدون Content-Type دستی تا مرورگر boundary را ست کند
@@ -1470,11 +1546,16 @@ async function wireNodeAccountActions(root, onChanged) {
   root.querySelectorAll("[data-node-action]").forEach((el) => {
     el.onclick = async () => {
       const action = el.dataset.nodeAction;
-      if (action === "delete" && !confirm("حذف حساب نود برگشت‌ناپذیر است. ادامه می‌دهید؟")) return;
+      if (action === "delete") {
+        let quoteText = "";
+        try { quoteText = (await api(`/api/ssh-accounts/${el.dataset.nodeId}/delete-quote`)).text || ""; } catch (e0) {}
+        const warning = quoteText ? `کل این سرویس حذف می‌شود.\n\n${quoteText}\n\nادامه می‌دهید؟` : "حذف حساب نود برگشت‌ناپذیر است. ادامه می‌دهید؟";
+        if (!confirm(warning)) return;
+      }
       el.disabled = true;
       try {
-        await api(`/api/ssh-accounts/${el.dataset.nodeId}/action`, { method: "POST", body: JSON.stringify({ action }) });
-        notify("عملیات انجام شد.");
+        const res = await api(`/api/ssh-accounts/${el.dataset.nodeId}/action`, { method: "POST", body: JSON.stringify({ action }) });
+        notify((res && res.refund_text) || "عملیات انجام شد.");
         if (onChanged) onChanged();
       } catch (e) { notify(e.message); el.disabled = false; }
     };
@@ -2898,6 +2979,8 @@ async function renderPurchasePanel(productId, p, quantity, discountCode) {
       <div class="stat-row"><span>مبلغ پس از تخفیف سطح</span><b>${fmt(tier.total_after)} تومان</b></div>`
       : `<div class="stat-row" style="margin-top:10px"><span>جمع کل</span><b>${fmt(tier.total)} تومان</b></div>`}
       <button class="btn" id="confirm-purchase-btn" style="margin-top:10px">✅ تایید و ادامه</button>
+      <button class="btn outline" id="add-to-cart-btn" style="margin-top:8px">🛒 افزودن به سبد خرید</button>
+      <button class="btn outline" id="open-cart-btn" style="margin-top:8px">مشاهده‌ی سبد خرید</button>
     </div>
   `;
   const currentCode = () => document.getElementById("purchase-discount-code").value.trim();
@@ -2913,6 +2996,154 @@ async function renderPurchasePanel(productId, p, quantity, discountCode) {
   document.getElementById("confirm-purchase-btn").onclick = () => {
     buyProduct(productId, quantity, currentCode() || null);
   };
+  document.getElementById("open-cart-btn").onclick = () => renderCart();
+  document.getElementById("add-to-cart-btn").onclick = async () => {
+    try {
+      await api("/api/cart", { method: "POST", body: JSON.stringify({ product_id: Number(productId), quantity, add: true }) });
+      tg.HapticFeedback.notificationOccurred("success");
+      notify("✅ به سبد خرید اضافه شد.");
+    } catch (e) {
+      notify("خطا: " + e.message);
+    }
+  };
+}
+
+async function renderCart(discountCode) {
+  let cart;
+  try {
+    cart = await api(`/api/cart?discount_code=${encodeURIComponent(discountCode || "")}`);
+  } catch (e) {
+    notify("خطا: " + e.message);
+    return;
+  }
+  const rows = cart.lines.map((l) => `
+    <div class="card">
+      <h3><span class="ic">📦</span>${escHtml(l.name)}</h3>
+      <div class="stat-row"><span>${l.error ? `⛔️ ${escHtml(l.error)}` : "جمع"}</span><b>${l.error ? "" : `${fmt(l.total)} تومان`}</b></div>
+      <div class="qty-stepper">
+        <button class="btn small outline" data-cart-id="${l.product_id}" data-cart-qty="${l.quantity - 1}">➖</button>
+        <span class="qty-value">${l.quantity}</span>
+        <button class="btn small outline" data-cart-id="${l.product_id}" data-cart-qty="${l.quantity + 1}">➕</button>
+        <button class="btn small outline" data-cart-id="${l.product_id}" data-cart-qty="0">🗑</button>
+      </div>
+      ${l.max_users ? `<label class="hint-text">👥 تعداد کاربر</label>
+      <select class="input" data-cart-users="${l.product_id}">
+        ${Array.from({ length: l.max_users }, (_, i) => `<option value="${i + 1}" ${i + 1 === l.users ? "selected" : ""}>${i + 1}</option>`).join("")}
+      </select>` : ""}
+      ${l.can_name ? `<input class="input" data-cart-name="${l.product_id}" placeholder="نام کانفیگ (خالی = خودکار)"
+        value="${escHtml(l.name_suffix || "")}" style="direction:ltr;text-align:left;margin-top:8px" />` : ""}
+    </div>`).join("");
+  content.innerHTML = `
+    <button class="btn outline small" id="back-to-store-btn" style="width:auto;margin-bottom:12px">→ بازگشت به فروشگاه</button>
+    <div class="eyebrow">سبد خرید</div>
+    ${cart.lines.length ? `${rows}
+    <div class="card">
+      <input class="input" id="cart-discount-code" type="text" placeholder="کد تخفیف (اختیاری)"
+        value="${escHtml(discountCode || "")}" style="direction:ltr;text-align:left" />
+      <button class="btn outline small" id="cart-apply-code" style="margin-top:8px">اعمال کد</button>
+      ${cart.discount_error ? `<div class="hint-text">⚠️ ${escHtml(cart.discount_error)}</div>` : ""}
+      ${cart.tier_discount ? `<div class="stat-row"><span>تخفیف سطح</span><b>-${fmt(cart.tier_discount)} تومان</b></div>` : ""}
+      ${cart.discount ? `<div class="stat-row"><span>تخفیف کد</span><b>-${fmt(cart.discount)} تومان</b></div>` : ""}
+      <div class="stat-row"><span>قابل پرداخت</span><b>${fmt(cart.payable)} تومان</b></div>
+      <label class="hint-text"><input type="checkbox" id="cart-use-wallet" checked /> استفاده از موجودی کیف پول</label>
+      <button class="btn" id="cart-checkout-btn" style="margin-top:10px" ${cart.has_error ? "disabled" : ""}>✅ ادامه و پرداخت</button>
+    </div>` : `<div class="card"><div class="hint-text">سبد خرید شما خالی است.</div></div>`}
+  `;
+  document.getElementById("back-to-store-btn").onclick = renderStore;
+  if (!cart.lines.length) return;
+  const code = () => document.getElementById("cart-discount-code").value.trim();
+  document.getElementById("cart-apply-code").onclick = () => renderCart(code());
+  content.querySelectorAll("[data-cart-id]").forEach((btn) => {
+    btn.onclick = async () => {
+      try {
+        await api("/api/cart", { method: "POST", body: JSON.stringify({ product_id: Number(btn.dataset.cartId), quantity: Number(btn.dataset.cartQty) }) });
+      } catch (e) {
+        notify("خطا: " + e.message);
+      }
+      renderCart(code());
+    };
+  });
+  const saveOption = async (body) => {
+    try {
+      await api("/api/cart/option", { method: "POST", body: JSON.stringify(body) });
+    } catch (e) {
+      notify("خطا: " + e.message);
+    }
+    renderCart(code());
+  };
+  content.querySelectorAll("[data-cart-users]").forEach((el) => {
+    el.onchange = () => saveOption({ product_id: Number(el.dataset.cartUsers), users: Number(el.value) });
+  });
+  content.querySelectorAll("[data-cart-name]").forEach((el) => {
+    el.onchange = () => saveOption({ product_id: Number(el.dataset.cartName), name: el.value.trim() });
+  });
+  const payBtn = document.getElementById("cart-checkout-btn");
+  payBtn.onclick = async () => {
+    payBtn.disabled = true;
+    try {
+      const result = await api("/api/cart/checkout", {
+        method: "POST",
+        body: JSON.stringify({ discount_code: code() || null, use_wallet: document.getElementById("cart-use-wallet").checked }),
+      });
+      await showOrderPayment(result, cart.lines[0].product_id);
+    } catch (e) {
+      payBtn.disabled = false;
+      notify("خطا: " + e.message);
+    }
+  };
+}
+
+async function showOrderPayment(result, productId) {
+  if (result.status === "approved") {
+    tg.HapticFeedback.notificationOccurred("success");
+    notify("✅ خرید تایید شد! از تب خانه لینک را ببینید.");
+    bootstrapEntryGates();
+  } else {
+    content.innerHTML = `
+      <button class="btn outline small" id="back-to-store-btn" style="width:auto;margin-bottom:12px">→ بازگشت به فروشگاه</button>
+      <div class="eyebrow">پرداخت سفارش</div>
+      <div class="card" id="order-payment-card"></div>
+    `;
+    document.getElementById("back-to-store-btn").onclick = renderStore;
+    if (result.can_free) {
+      content.insertAdjacentHTML("beforeend", `<button class="btn outline" id="cart-free-btn">🎁 دریافت رایگان (مدیر)</button>`);
+      document.getElementById("cart-free-btn").onclick = async () => {
+        try {
+          await showOrderPayment(await api(`/api/cart/free/${result.order_id}`, { method: "POST" }), productId);
+        } catch (e) {
+          notify("خطا: " + e.message);
+        }
+      };
+    }
+    const customGateways = result.custom_gateways || await fetchCustomGateways(result.final_price, productId);
+    renderReceiptCard(document.getElementById("order-payment-card"), {
+      amount: result.final_price,
+      cardNumber: result.card_number,
+      cardHolder: result.card_holder,
+      cardToCardEnabled: result.card_to_card_enabled,
+      successText: "رسید ارسال شد. پس از تایید ادمین، کانفیگ از تب خانه در دسترس شما خواهد بود.",
+      sendReceipt: async (file) => {
+        const fd = new FormData();
+        fd.append("photo", file);
+        await apiUpload(`/api/orders/${result.order_id}/receipt`, fd);
+      },
+      cryptoEnabled: result.crypto_enabled,
+      createCryptoInvoice: async () => api(`/api/orders/${result.order_id}/crypto-invoice`, { method: "POST" }),
+      cardAutoEnabled: result.card_to_card_auto_enabled,
+      createCardAutoInvoice: async () => api(`/api/orders/${result.order_id}/card-auto-invoice`, { method: "POST" }),
+      checkCardAutoStatus: async (invoiceId) => api(`/api/card-auto-invoice/${invoiceId}/status`),
+      noapayEnabled: result.noapay_enabled,
+      createNoapayInvoice: async () => api(`/api/orders/${result.order_id}/noapay-invoice`, { method: "POST" }),
+      abangatewayEnabled: result.abangateway_enabled,
+      createAbangatewayInvoice: async () => api(`/api/orders/${result.order_id}/abangateway-invoice`, { method: "POST" }),
+      blupalEnabled: result.blupal_enabled,
+      createBlupalInvoice: async () => api(`/api/orders/${result.order_id}/blupal-invoice`, { method: "POST" }),
+      extraGateways: result.extra_gateways,
+      createExtraGatewayInvoice: async (key) => api(`/api/orders/${result.order_id}/extra-invoice/${key}`, { method: "POST" }),
+      customGateways,
+      createCustomGatewayInvoice: async (key) => api(`/api/orders/${result.order_id}/custom-invoice/${key}`, { method: "POST" }),
+    });
+  }
 }
 
 async function buyProduct(productId, quantity, code) {
@@ -2921,46 +3152,7 @@ async function buyProduct(productId, quantity, code) {
       method: "POST",
       body: JSON.stringify({ product_id: productId, quantity: quantity || 1, discount_code: code || null }),
     });
-    if (result.status === "approved") {
-      tg.HapticFeedback.notificationOccurred("success");
-      notify("✅ خرید تایید شد! از تب خانه لینک را ببینید.");
-      bootstrapEntryGates();
-    } else {
-      content.innerHTML = `
-        <button class="btn outline small" id="back-to-store-btn" style="width:auto;margin-bottom:12px">→ بازگشت به فروشگاه</button>
-        <div class="eyebrow">پرداخت سفارش</div>
-        <div class="card" id="order-payment-card"></div>
-      `;
-      document.getElementById("back-to-store-btn").onclick = renderStore;
-      const customGateways = await fetchCustomGateways(result.final_price, productId);
-      renderReceiptCard(document.getElementById("order-payment-card"), {
-        amount: result.final_price,
-        cardNumber: result.card_number,
-        cardHolder: result.card_holder,
-        cardToCardEnabled: result.card_to_card_enabled,
-        successText: "رسید ارسال شد. پس از تایید ادمین، کانفیگ از تب خانه در دسترس شما خواهد بود.",
-        sendReceipt: async (file) => {
-          const fd = new FormData();
-          fd.append("photo", file);
-          await apiUpload(`/api/orders/${result.order_id}/receipt`, fd);
-        },
-        cryptoEnabled: result.crypto_enabled,
-        createCryptoInvoice: async () => api(`/api/orders/${result.order_id}/crypto-invoice`, { method: "POST" }),
-        cardAutoEnabled: result.card_to_card_auto_enabled,
-        createCardAutoInvoice: async () => api(`/api/orders/${result.order_id}/card-auto-invoice`, { method: "POST" }),
-        checkCardAutoStatus: async (invoiceId) => api(`/api/card-auto-invoice/${invoiceId}/status`),
-        noapayEnabled: result.noapay_enabled,
-        createNoapayInvoice: async () => api(`/api/orders/${result.order_id}/noapay-invoice`, { method: "POST" }),
-        abangatewayEnabled: result.abangateway_enabled,
-        createAbangatewayInvoice: async () => api(`/api/orders/${result.order_id}/abangateway-invoice`, { method: "POST" }),
-        blupalEnabled: result.blupal_enabled,
-        createBlupalInvoice: async () => api(`/api/orders/${result.order_id}/blupal-invoice`, { method: "POST" }),
-        extraGateways: result.extra_gateways,
-        createExtraGatewayInvoice: async (key) => api(`/api/orders/${result.order_id}/extra-invoice/${key}`, { method: "POST" }),
-        customGateways,
-        createCustomGatewayInvoice: async (key) => api(`/api/orders/${result.order_id}/custom-invoice/${key}`, { method: "POST" }),
-      });
-    }
+    await showOrderPayment(result, productId);
   } catch (e) {
     notify("خطا: " + e.message);
   }
@@ -6197,6 +6389,18 @@ async function loadMiniExtraPanelTargets() {
   }
 }
 // «قوانین تمدید کامل» هر محصول (renewal_rules.py در بک‌اند)؛ پیش‌فرض‌ها رفتار قبلی را حفظ می‌کنند.
+function miniRefundPolicyHtml(prefix, p) {
+  let r = {};
+  try { r = JSON.parse(p?.refund_policy || "{}") || {}; } catch (e) {}
+  const num = (id, label, value) => `<label class="field-label">${label}</label><input class="input" type="number" id="${prefix}-refund-${id}" value="${Number(value || 0)}" style="margin-bottom:8px" />`;
+  const basis = [["max", "بیشترینِ حجم یا زمان"], ["sum", "جمع حجم و زمان"], ["volume", "فقط حجم"], ["time", "فقط زمان"]];
+  return `<label class="field-label">🛡 مرجوعی هوشمند (۰ = خاموش؛ برای محصول تک‌پنلی، چندپنلی، نودی و ترکیبی؛ فقط خریدهای بعدی)</label>
+    ${num("full", "بازگشت کامل وجه تا چند ساعت", r.full_hours)}
+    ${num("maxgb", "سقف مصرف برای بازگشت کامل (گیگ، ۰ = بدون سقف)", r.full_max_gb)}
+    ${num("usage", "بازگشت با کسر مصرف تا چند ساعت (۱- = تا پایان سرویس)", r.usage_hours)}
+    <label class="field-label">مبنای کسر</label>
+    <select class="input" id="${prefix}-refund-basis">${basis.map(([k, t]) => `<option value="${k}" ${r.basis === k ? "selected" : ""}>${t}</option>`).join("")}</select>`;
+}
 function miniRenewRulesHtml(prefix, p) {
   const v = (k, d) => (p && p[k] != null ? Number(p[k]) : d);
   const reset = v("renew_reset", 0) === 1;
@@ -6212,6 +6416,7 @@ function miniRenewRulesHtml(prefix, p) {
     ${row("renew-reset", "ریست کامل بعد از تمدید", "حجم و زمان باقیمانده حذف و فقط بسته‌ی جدید اعمال می‌شود.", reset, false, `data-renew-reset="${prefix}"`)}
     ${row("renew-carry-volume", "انتقال حجم باقیمانده", "حجم باقیمانده به محصول جدید اضافه می‌شود.", !reset && v("renew_carry_volume", 1) === 1, reset)}
     ${row("renew-carry-time", "انتقال زمان باقیمانده", "روزهای باقیمانده به محصول جدید اضافه می‌شود.", !reset && v("renew_carry_time", 1) === 1, reset)}
+    ${miniRefundPolicyHtml(prefix, p)}
   </div>`;
 }
 function collectMiniRenewRules(prefix) {
@@ -6225,6 +6430,9 @@ function collectMiniRenewRules(prefix) {
     renew_reset: reset ? 1 : 0,
     renew_carry_volume: !reset && g("renew-carry-volume") ? 1 : 0,
     renew_carry_time: !reset && g("renew-carry-time") ? 1 : 0,
+    refund_policy: Object.fromEntries([["full_hours", "full"], ["full_max_gb", "maxgb"], ["usage_hours", "usage"]]
+      .map(([key, id]) => [key, Number(document.getElementById(`${prefix}-refund-${id}`)?.value) || 0])
+      .concat([["basis", document.getElementById(`${prefix}-refund-basis`)?.value || "max"]])),
   };
 }
 // ریست کامل → دو گزینه‌ی انتقال خاموش و غیرفعال می‌شوند (delegation تا ترتیب رندر مهم نباشد).
