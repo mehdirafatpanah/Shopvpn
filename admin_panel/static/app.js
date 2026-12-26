@@ -1259,7 +1259,7 @@ function renderDonate(box, d) {
     try { await navigator.clipboard.writeText(d.addresses[Number(b.dataset.donateCopy)].address); toast(L.copied); } catch (_) { /* آدرس برای کپی دستی روی صفحه هست */ }
   }));
   $('#donate-refresh', box).addEventListener('click', async () => {
-    try { renderDonate(box, await api('/api/donate?refresh=1')); } catch (err) { toast(err.message, true); }
+    try { renderDonate(box, await api('/donate?refresh=1')); } catch (err) { toast(err.message, true); }
   });
   $('#donate-close', box).addEventListener('click', () => box.remove());
 }
@@ -1270,7 +1270,7 @@ async function initDonateFab() {
   document.getElementById('donate-overlay')?.remove();
   if (!ME || ME.tenant || !['owner', 'admin'].includes(ME.role)) return;
   let d;
-  try { d = await api('/api/donate'); } catch (_) { return; }
+  try { d = await api('/donate'); } catch (_) { return; }
   if (document.getElementById('donate-fab')) return;
   const fab = document.createElement('button');
   fab.id = 'donate-fab';
@@ -1287,7 +1287,7 @@ async function initDonateFab() {
     box.addEventListener('click', ev => { if (ev.target === box) box.remove(); });
     document.getElementById('app').appendChild(box);
     renderDonate(box, d);
-    try { d = await api('/api/donate'); if (box.isConnected) renderDonate(box, d); } catch (_) { /* همان داده‌ی قبلی */ }
+    try { d = await api('/donate'); if (box.isConnected) renderDonate(box, d); } catch (_) { /* همان داده‌ی قبلی */ }
   });
   document.getElementById('app').appendChild(fab);
 }
