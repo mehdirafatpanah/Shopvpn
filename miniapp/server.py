@@ -68,6 +68,9 @@ logging.basicConfig(level=logging.INFO)
 
 from config import BOT_TOKEN, DB_PATH, OWNER_ID, resolve_db_path, RESELLER_DBS_DIR, MINIAPP_URL, API_BASE_URL, PLISIO_API_KEY
 import donate
+import donate_guard
+
+donate_guard.report()
 import plisio_client
 import exchange_rate
 import crypto_payment
