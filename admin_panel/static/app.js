@@ -916,6 +916,7 @@ function showApp() {
   LAST_USER_INPUT = Date.now();
   startIdleWatcher();
   startNotificationPolling();
+  initDonateFab();
   const pushBtn = $('#push-toggle-btn');
   if (pushBtn) pushBtn.addEventListener('click', openPushSettingsModal);
   const modeBtn = $('#topbar-mode-toggle');
@@ -1223,6 +1224,74 @@ $('#logout-btn').addEventListener('click', async () => {
 /* ============================================================== page === */
 function content() { return $('#content'); }
 function setContent(html) { content().innerHTML = html; }
+
+/* حمایت از سازنده‌ی پروژه (هدف و نوار وضعیت از donate.json مخزن رسمی) */
+function renderDonate(box, d) {
+  const e = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const L = d.labels;
+  const progress = d.goal ? `
+    <div style="display:flex;justify-content:space-between;gap:12px;margin:16px 0 6px">
+      <span>${e(L.raised)}: <b dir="ltr">${e(d.raised_text)}</b></span>
+      <span>${e(L.goal)}: <b dir="ltr">${e(d.goal_text)}</b></span>
+    </div>
+    <div role="progressbar" aria-valuenow="${Number(d.percent)}" aria-valuemin="0" aria-valuemax="100" style="height:16px;border-radius:99px;overflow:hidden;background:rgba(127,127,127,.25)">
+      <div style="width:${Number(d.percent)}%;height:100%;background:linear-gradient(90deg,#22c55e,#14b8a6)"></div>
+    </div>
+    <div style="text-align:center;margin-top:6px">${Number(d.percent)}% ${d.percent >= 100 ? e(L.done) : ''}</div>`
+    : `<p style="margin-top:16px">${e(L.no_goal)}</p>`;
+  box.innerHTML = `
+    <div class="card" style="width:min(560px,100%);max-height:85vh;overflow:auto;margin:0">
+      <button class="btn btn-sm" id="donate-close" style="float:inline-end" aria-label="close">✕</button>
+      <h3>${e(d.title)}</h3>
+      <p>${e(d.description)}</p>
+      ${progress}
+      ${d.updated ? `<p style="opacity:.7;font-size:12px">${e(L.updated)}: <span dir="ltr">${e(d.updated)}</span></p>` : ''}
+      ${d.addresses.map((a, i) => `
+        <div style="margin-top:14px">
+          <div><b dir="ltr">${e(a.label)}</b></div>
+          <code dir="ltr" style="display:block;word-break:break-all;margin:6px 0">${e(a.address)}</code>
+          <button class="btn btn-sm" data-donate-copy="${i}">${e(L.copy)}</button>
+        </div>`).join('')}
+      <p style="margin-top:16px">${e(L.warning)}</p>
+      <button class="btn btn-sm" id="donate-refresh">${e(L.refresh)}</button>
+    </div>`;
+  $$('[data-donate-copy]', box).forEach(b => b.addEventListener('click', async () => {
+    try { await navigator.clipboard.writeText(d.addresses[Number(b.dataset.donateCopy)].address); toast(L.copied); } catch (_) { /* آدرس برای کپی دستی روی صفحه هست */ }
+  }));
+  $('#donate-refresh', box).addEventListener('click', async () => {
+    try { renderDonate(box, await api('/api/donate?refresh=1')); } catch (err) { toast(err.message, true); }
+  });
+  $('#donate-close', box).addEventListener('click', () => box.remove());
+}
+
+/* دکمه‌ی شناور حمایت؛ داخل #app است تا با خروج از حساب هم پنهان شود */
+async function initDonateFab() {
+  document.getElementById('donate-fab')?.remove();
+  document.getElementById('donate-overlay')?.remove();
+  if (!ME || ME.tenant || !['owner', 'admin'].includes(ME.role)) return;
+  let d;
+  try { d = await api('/api/donate'); } catch (_) { return; }
+  if (document.getElementById('donate-fab')) return;
+  const fab = document.createElement('button');
+  fab.id = 'donate-fab';
+  fab.type = 'button';
+  fab.setAttribute('data-no-auto-translate', '');
+  fab.textContent = d.labels.menu + (d.goal ? ` · ${d.percent}%` : '');
+  fab.style.cssText = 'position:fixed;left:20px;bottom:148px;z-index:59;border:0;border-radius:99px;padding:11px 16px;font:inherit;font-weight:700;cursor:pointer;color:#fff;background:linear-gradient(135deg,#e11d48,#f97316);box-shadow:0 8px 24px rgba(225,29,72,.4)';
+  fab.addEventListener('click', async () => {
+    document.getElementById('donate-overlay')?.remove();
+    const box = document.createElement('div');
+    box.id = 'donate-overlay';
+    box.setAttribute('data-no-auto-translate', '');
+    box.style.cssText = 'position:fixed;inset:0;z-index:90;display:flex;align-items:center;justify-content:center;padding:14px;background:rgba(0,0,0,.6)';
+    box.addEventListener('click', ev => { if (ev.target === box) box.remove(); });
+    document.getElementById('app').appendChild(box);
+    renderDonate(box, d);
+    try { d = await api('/api/donate'); if (box.isConnected) renderDonate(box, d); } catch (_) { /* همان داده‌ی قبلی */ }
+  });
+  document.getElementById('app').appendChild(fab);
+}
+
 
 async function renderPage(tab) {
   setContent('<div class="loading">در حال بارگذاری...</div>');
@@ -5748,6 +5817,21 @@ function productProvisionFieldsHtml(panelServers, sshNodes = [], prefill = null)
 }
 
 // «قوانین تمدید کامل» هر محصول (renewal_rules.py در بک‌اند). پیش‌فرض‌ها رفتار قبلی را حفظ می‌کنند.
+function refundPolicyOf(p) {
+  try { return JSON.parse(p?.refund_policy || '{}') || {}; } catch (e) { return {}; }
+}
+
+function refundPolicyHtml(prefill) {
+  const r = refundPolicyOf(prefill);
+  const num = (id, label, value, min, step) => `<label class="field"><span>${label}</span><input class="input" type="number" id="${id}" min="${min}" step="${step}" value="${Number(value || 0)}"></label>`;
+  const basis = [['max', 'بیشترینِ حجم یا زمان'], ['sum', 'جمع حجم و زمان'], ['volume', 'فقط حجم'], ['time', 'فقط زمان']];
+  return `<div class="card-sub" style="margin-top:10px">🛡 مرجوعی هوشمند (۰ = خاموش؛ برای محصول تک‌پنلی، چندپنلی، نودی و ترکیبی؛ فقط خریدهای بعدی)</div>
+    ${num('prod-refund-full', 'بازگشت کامل وجه تا چند ساعت', r.full_hours, 0, 1)}
+    ${num('prod-refund-maxgb', 'سقف مصرف برای بازگشت کامل (گیگ، ۰ = بدون سقف)', r.full_max_gb, 0, 'any')}
+    ${num('prod-refund-usage', 'بازگشت با کسر مصرف تا چند ساعت (۱- = تا پایان سرویس)', r.usage_hours, -1, 1)}
+    <label class="field"><span>مبنای کسر</span><select class="input" id="prod-refund-basis">${basis.map(([k, t]) => `<option value="${k}" ${r.basis === k ? 'selected' : ''}>${t}</option>`).join('')}</select></label>`;
+}
+
 function renewRulesHtml(prefill) {
   const v = (k, d) => (prefill && prefill[k] != null ? Number(prefill[k]) : d);
   const reset = v('renew_reset', 0) === 1;
@@ -5759,6 +5843,7 @@ function renewRulesHtml(prefill) {
     ${row('prod-renew-reset', 'ریست کامل بعد از تمدید', reset, 'حجم و زمان باقیمانده حذف و فقط بسته‌ی جدید اعمال می‌شود.')}
     ${row('prod-renew-carry-volume', 'انتقال حجم باقیمانده', !reset && v('renew_carry_volume', 1) === 1, 'حجم باقیمانده به محصول جدید اضافه می‌شود.', reset)}
     ${row('prod-renew-carry-time', 'انتقال زمان باقیمانده', !reset && v('renew_carry_time', 1) === 1, 'روزهای باقیمانده به محصول جدید اضافه می‌شود.', reset)}
+    ${refundPolicyHtml(prefill)}
   </div>`;
 }
 
@@ -5782,6 +5867,12 @@ function collectRenewRules(b) {
     renew_reset: reset ? 1 : 0,
     renew_carry_volume: !reset && $('#prod-renew-carry-volume', b).checked ? 1 : 0,
     renew_carry_time: !reset && $('#prod-renew-carry-time', b).checked ? 1 : 0,
+    refund_policy: {
+      full_hours: Number($('#prod-refund-full', b).value) || 0,
+      full_max_gb: Number($('#prod-refund-maxgb', b).value) || 0,
+      usage_hours: Number($('#prod-refund-usage', b).value) || 0,
+      basis: $('#prod-refund-basis', b).value,
+    },
   };
 }
 
