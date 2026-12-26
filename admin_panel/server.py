@@ -61,6 +61,7 @@ class NoCacheStaticFiles(StaticFiles):
 from pydantic import BaseModel
 
 from config import DB_PATH, BOT_TOKEN, OWNER_ID, ADMIN_PANEL_SECRET, VAPID_PUBLIC_KEY, resolve_db_path, API_BASE_URL, RESELLER_DBS_DIR
+import donate
 from database import Database, WEB_ADMIN_PERMISSIONS, MENU_BUTTON_META
 import button_registry
 import extra_gateway_registry
@@ -87,6 +88,7 @@ from admin_panel.config_delivery_web import deliver_config_to_user_web
 from admin_panel.webpush import PUSH_ENABLED, send_push
 import fcm_client
 import report_router
+import premium_emoji
 from reseller_auto_provision import provision_auto_config, is_volume_credit_bot, ProvisionError
 from service_refund import quote_service_refund, refund_quote_text, grant_service_refund_credit, refund_result_text
 from service_alerts import send_service_alert_sync
@@ -366,7 +368,8 @@ def _describe_order(o) -> tuple[str, str]:
         product = db.get_product(o["product_id"])
     except Exception:
         product = None
-    return ("🛒 سفارش جدید", (product["name"] if product else "") or "")
+    fallback = "سبد خرید" if "is_cart" in o.keys() and o["is_cart"] else ""
+    return ("🛒 سفارش جدید", (product["name"] if product else fallback) or "")
 
 
 _STUCK_METHOD_LABELS = {
@@ -1545,6 +1548,14 @@ def api_i18n_translate_batch(payload: Dict[str, Any], auth=Depends(get_current_a
 @app.get("/api/me")
 def api_me(admin=Depends(get_current_admin)):
     return admin
+
+
+@app.get("/api/donate")
+async def api_donate(request: Request, refresh: int = 0, admin=Depends(require_main_tenant)):
+    """حمایت از سازنده‌ی پروژه؛ فقط مالک و مدیر کامل پنل اصلی."""
+    if admin["role"] not in ("owner", "admin"):
+        raise HTTPException(403, tr("این بخش فقط برای مالک و مدیر کامل در دسترس است."))
+    return await donate.status(request.headers.get("x-language", "fa"), force=bool(refresh))
 
 
 # ============================================================================
@@ -3335,6 +3346,17 @@ async def _approve_order_core(order_id: int, admin):
     order = (await asyncio.to_thread(db.get_order, order_id))
     if not order or order["status"] != "pending":
         raise HTTPException(400, tr("سفارش یافت نشد یا قبلاً بررسی شده."))
+    if order["is_cart"]:
+        import payment_delivery
+        bot = premium_emoji.new_bot(_bot_token(), db)
+        try:
+            message = await payment_delivery.finalize_paid_order(db, bot, order_id)
+        finally:
+            await bot.session.close()
+        await asyncio.to_thread(db.log_admin_action, admin["id"], "order_approve",
+                                f"سبد خرید #{order_id} | مبلغ: {order['final_price']:,} (پنل وب - {admin['username']})",
+                                "order", order_id)
+        return {"ok": True, "message": message}
     if not (await asyncio.to_thread(db.claim_order, order_id)):
         raise HTTPException(400, tr("سفارش یافت نشد یا قبلاً بررسی شده."))
 
