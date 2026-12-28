@@ -10,5 +10,11 @@
     "fa": "با حمایت شما سیستم نمایندگی کامل‌تر و کیفیت پروژه بهتر می‌شود.",
     "en": "Your support helps improve the reseller system and the overall quality of the project."
   },
-  "raised": 0
+  "raised": 0,
+  "active": [
+    "shopvpn-001",
+    10
+  ],
+  "started": "2026-12-28T20:10:58.608781+00:00",
+  "updated": "2026-12-28T20:10:58.608781+00:00"
 }
