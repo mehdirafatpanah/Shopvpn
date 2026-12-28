@@ -1,7 +1,7 @@
 {
+  "campaign_id": "shopvpn-001",
   "goal": 10,
-  "raised": 10.010548,
-  "updated": "2026-12-28",
+  "donate_url": "https://nowpayments.io/donation?api_key=20d60bb8-0fb2-4d2d-95a6-d5d5db098b3c",
   "title": {
     "fa": "پیشرفت سیستم نمایندگی و بهبود کیفیت",
     "en": "Reseller system upgrades and quality improvements"
@@ -10,8 +10,5 @@
     "fa": "با حمایت شما سیستم نمایندگی کامل‌تر و کیفیت پروژه بهتر می‌شود.",
     "en": "Your support helps improve the reseller system and the overall quality of the project."
   },
-  "balances": {
-    "bsc": "10706254354205190",
-    "tron": "0"
-  }
+  "raised": 0
 }
