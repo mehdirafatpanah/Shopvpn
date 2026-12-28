@@ -434,6 +434,7 @@ const NAV_GROUPS = [
   { id: 'partners', label: 'نمایندگی‌ها', items: [
     { key: 'resellers', label: 'مدیریت نمایندگی‌ها', icon: 'resellers', role: 'resellers',
       subs: [['bots', 'نماینده‌های بات'], ['credit', 'نمایندگی اعتباری'], ['commission', 'نمایندگی کمیسیونی'], ['requests', 'درخواست‌ها']] },
+    { key: 'membership-ops', label: 'مدیریت عضویت نمایندگان', icon: 'resellers', role: 'resellers' },
     { key: 'reseller_tiers', label: 'سطوح نمایندگی', icon: 'layers', role: 'resellers' },
   ] },
   { id: 'infra', label: 'شبکه و زیرساخت', items: [
@@ -521,13 +522,13 @@ function canSee(navRole) {
   if (navRole === 'reseller-self') return !!(ME?.tenant && rp);
   if (ME?.tenant && rp) {
     const tier = String(rp.tier_code || '').toLowerCase();
-    if (!['gold','vip'].includes(tier)) {
+    if (!['fixed_product','volume_credit','hybrid'].includes(rp.tier_model)) {
       if (navRole === 'reseller-self') return true;
       if (navRole === 'resellers' || navRole === 'reseller_tiers') return false;
       return navRole === 'any' ? true : hasPerm(navRole);
     }
-    if (navRole === 'analytics') return tier === 'vip';
-    if (navRole === 'discounts' || navRole === 'banners') return tier === 'vip';
+    if (navRole === 'analytics') return !!rp.panel_analytics;
+    if (navRole === 'discounts' || navRole === 'banners') return !!rp.panel_discounts;
     if (navRole === 'catalog') return true;
     // سطح ۲ فقط ابزارهای عملیاتی خودش را می‌بیند؛ کاتالوگ/پنل/تنظیمات
     // مدیریتی عمداً از منو حذف شده‌اند و backend هم همان‌ها را 403 می‌کند.
@@ -554,7 +555,7 @@ function applyResellerTierChrome() {
   const root = document.documentElement;
   root.classList.remove('tenant-reseller', 'tier-gold', 'tier-vip');
   if (!ME?.tenant || !p) return;
-  root.classList.add('tenant-reseller', String(p.tier_code || 'gold').toLowerCase() === 'vip' ? 'tier-vip' : 'tier-gold');
+  root.classList.add('tenant-reseller', p.panel_analytics ? 'tier-vip' : 'tier-gold');
   const title = $('#page-title');
   if (title && CURRENT_TAB === 'dashboard') title.textContent = `${p.tier_icon || '🥇'} پنل ${p.tier_title || 'نمایندگی'}`;
   const brand = $('.sidebar-brand .brand-text');
@@ -1225,7 +1226,7 @@ $('#logout-btn').addEventListener('click', async () => {
 function content() { return $('#content'); }
 function setContent(html) { content().innerHTML = html; }
 
-/* حمایت از سازنده‌ی پروژه (هدف و نوار وضعیت از donate.json مخزن رسمی) */
+/* حمایت از پروژه؛ پرداخت مبلغ دلخواه در Worker مرکزی NOWPayments */
 function renderDonate(box, d) {
   const e = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const L = d.labels;
@@ -1246,18 +1247,11 @@ function renderDonate(box, d) {
       <p>${e(d.description)}</p>
       ${progress}
       ${d.updated ? `<p style="opacity:.7;font-size:12px">${e(L.updated)}: <span dir="ltr">${e(d.updated)}</span></p>` : ''}
-      ${d.addresses.map((a, i) => `
-        <div style="margin-top:14px">
-          <div><b dir="ltr">${e(a.label)}</b></div>
-          <code dir="ltr" style="display:block;word-break:break-all;margin:6px 0">${e(a.address)}</code>
-          <button class="btn btn-sm" data-donate-copy="${i}">${e(L.copy)}</button>
-        </div>`).join('')}
-      <p style="margin-top:16px">${e(L.warning)}</p>
+      ${d.donate_url
+        ? `<a class="btn btn-primary" href="${e(d.donate_url)}" target="_blank" rel="noopener noreferrer" style="display:block;text-align:center;text-decoration:none;margin:14px 0">${e(L.pay)}</a>`
+        : `<p>${e(L.no_link)}</p>`}
       <button class="btn btn-sm" id="donate-refresh">${e(L.refresh)}</button>
     </div>`;
-  $$('[data-donate-copy]', box).forEach(b => b.addEventListener('click', async () => {
-    try { await navigator.clipboard.writeText(d.addresses[Number(b.dataset.donateCopy)].address); toast(L.copied); } catch (_) { /* آدرس برای کپی دستی روی صفحه هست */ }
-  }));
   $('#donate-refresh', box).addEventListener('click', async () => {
     try { renderDonate(box, await api('/donate?refresh=1')); } catch (err) { toast(err.message, true); }
   });
@@ -1315,6 +1309,7 @@ async function renderPage(tab) {
       case 'support': return await renderSupport();
       case 'broadcast': return await renderBroadcast();
       case 'resellers': return await renderResellers();
+      case 'membership-ops': return await renderMembershipOps();
       case 'reseller_tiers': return await renderResellerTiers();
       case 'panels': return await renderPanels();
       case 'ssh': return await renderSSHManagement();
@@ -1368,9 +1363,17 @@ function bulkDownload(name, text, mime) {
   setTimeout(() => URL.revokeObjectURL(a.href), 2000);
 }
 const BULK_STATUS = { queued: 'در صف', running: 'در حال ساخت...', done: 'کامل شد', partial: 'ناقص تمام شد', failed: 'ناموفق' };
-const BULK_ACTION_LABEL = { enable: 'فعال‌سازی', disable: 'غیرفعال‌سازی', extend: 'تمدید/افزودن حجم', delete: 'حذف سرویس‌ها', regen: 'تازه‌سازی لینک' };
+const BULK_ACTION_LABEL = { enable: 'فعال‌سازی', disable: 'غیرفعال‌سازی', extend: 'تمدید/افزودن حجم', reduce: 'کاهش حجم/زمان', prune: 'پاکسازی حذف‌شده‌ها', delete: 'حذف سرویس‌ها', regen: 'تازه‌سازی لینک' };
 const bulkTitle = j => (j.label ? `${esc(j.label)} · ` : '') + esc(j.product_name);
 const bulkIsActive = j => ['queued', 'running'].includes(j.status);
+const BULK_NAME_VARS = [['{n}', 'شماره'], ['{n:3}', 'شماره سه‌رقمی'], ['{rand:5}', 'حروف تصادفی'], ['{num:4}', 'عدد تصادفی'], ['{date}', 'تاریخ شمسی'], ['{gdate}', 'تاریخ میلادی'], ['{gb}', 'حجم'], ['{days}', 'روز'], ['{user}', 'آیدی مالک'], ['{batch}', 'شماره دسته']];
+const BULK_COPY_FORMAT = '{name} | {link}';
+function bulkFormat(tpl, item, n) {
+  const map = { n, name: item.username, link: item.link, expiry: item.expires_at ? fmtDate(item.expires_at) : '—',
+    gb: Number(item.volume_gb) || 'نامحدود', days: Number(item.duration_days) || 'نامحدود' };
+  return tpl.replace(/\\n/g, '\n').replace(/\{(n|name|link|expiry|gb|days)\}/g, (_, k) => map[k]);
+}
+const bulkCsvCell = v => { let s = String(v ?? ''); if (/^[=+\-@]/.test(s)) s = `'${s}`; return `"${s.replace(/"/g, '""')}"`; };
 const canResume = j => ['partial', 'failed'].includes(j.status) && j.done < j.total && hasPerm('catalog');
 
 async function renderBulkOps() {
@@ -1395,7 +1398,15 @@ async function renderBulkOps() {
           <input class="input" id="bk-qty" type="number" min="1" max="${info.max_quantity}" value="100" dir="ltr"></label>
         <label class="field"><span>برچسب دسته (اختیاری)</span>
           <input class="input" id="bk-label" type="text" maxlength="60" placeholder="مثلاً: فروش عمده آذر"></label>
+        <label class="field"><span>قالب نام کاربری (خالی = پیش‌فرض)</span>
+          <input class="input" id="bk-name" type="text" maxlength="60" dir="ltr" placeholder="vip_{n:3}"></label>
+        <label class="field"><span>شروع شماره از</span>
+          <input class="input" id="bk-start-n" type="number" min="0" value="1" dir="ltr"></label>
       </div>
+      <div style="display:flex;gap:6px;flex-wrap:wrap">
+        ${BULK_NAME_VARS.map(([v, t]) => `<button class="btn btn-sm" type="button" data-bk-var="${v}" title="${t}">${t} <code dir="ltr">${v}</code></button>`).join('')}
+      </div>
+      <p class="card-sub" id="bk-name-preview"></p>
       <div style="display:flex;gap:6px;flex-wrap:wrap;margin:6px 0 10px">
         ${[10, 50, 100, 200, 500].map(n => `<button class="btn btn-sm" type="button" data-bk-qty="${n}">${n}</button>`).join('')}
       </div>
@@ -1409,22 +1420,50 @@ async function renderBulkOps() {
       <button class="btn btn-primary" id="bk-start" ${products.length ? '' : 'disabled'}>🚀 شروع ساخت</button>
     </div>
     <div id="bk-job"></div>
-    <div class="card" style="max-width:760px"><h3>دسته‌های ساخته‌شده</h3><div id="bk-history" class="card-sub">در حال بارگذاری...</div></div>`);
+    <div class="card" style="max-width:760px"><h3>دسته‌های ساخته‌شده</h3><input class="input" id="bk-hsearch" type="search" placeholder="جستجو در برچسب، محصول یا قالب نام..."><div id="bk-history" class="card-sub">در حال بارگذاری...</div></div>`);
 
   $$('[data-bk-qty]', content()).forEach(b => b.onclick = () => { $('#bk-qty').value = b.dataset.bkQty; });
 
+  const namePreview = () => {
+    const tpl = $('#bk-name').value.trim();
+    const start = parseInt($('#bk-start-n').value, 10) || 0;
+    const qty = parseInt($('#bk-qty').value, 10) || 1;
+    if (!tpl) { $('#bk-name-preview').textContent = ''; return; }
+    const full = qty > 1 && !/\{(n|rand|num)(:\d+)?\}/.test(tpl) ? `${tpl}_{n}` : tpl;
+    const sample = n => full.replace(/\{(\w+)(?::(\d+))?\}/g, (m, k, w) => k === 'n' ? String(n).padStart(Number(w) || 0, '0')
+      : k === 'rand' ? 'a7k2q9xw'.slice(0, Number(w) || 5) : k === 'num' ? '48213957'.slice(0, Number(w) || 5)
+      : ({ date: '051007', gdate: '261228', gb: '30', days: '30', user: '12345', batch: '7' })[k] || m);
+    $('#bk-name-preview').innerHTML = `نمونه: <bdi dir="ltr">${esc(sample(start))}${qty > 1 ? ` … ${esc(sample(start + qty - 1))}` : ''}</bdi>`;
+  };
+  ['#bk-name', '#bk-start-n', '#bk-qty'].forEach(s => { $(s).oninput = namePreview; });
+  $$('[data-bk-var]', content()).forEach(b => b.onclick = () => {
+    const input = $('#bk-name');
+    input.setRangeText(b.dataset.bkVar, input.selectionStart, input.selectionEnd, 'end');
+    input.focus(); namePreview();
+  });
+  $$('[data-bk-qty]', content()).forEach(b => b.addEventListener('click', namePreview));
+
   let OPEN = null;
+  let jobList = [];
+  let usage = {};
   const selected = new Set();
   const alive = () => CURRENT_TAB === 'bulk' && $('#bk-job');
 
   const loadHistory = async () => {
     const el = $('#bk-history'); if (!el) return;
-    const jobs = await apiGet('/bulk/jobs').catch(() => []);
+    jobList = await apiGet('/bulk/jobs').catch(() => []);
+    renderHistory();
+  };
+
+  const renderHistory = () => {
+    const el = $('#bk-history'); if (!el) return;
+    const q = ($('#bk-hsearch')?.value || '').trim().toLowerCase();
+    const jobs = jobList.filter(j => !q || `${j.label} ${j.product_name} ${j.id} ${j.name_template}`.toLowerCase().includes(q));
     el.innerHTML = jobs.length ? jobs.map(j => `
       <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:6px 0;border-bottom:1px solid var(--border, #2a2f3a)">
         <span>${bulkTitle(j)} · ${j.done}/${j.total} · ${BULK_STATUS[j.status] || esc(j.status)}${bulkIsActive(j) ? '' : ` · فعال ${j.enabled_count}${j.gone_count ? ` · حذف‌شده ${j.gone_count}` : ''}`} · ${new Date(j.created_at * 1000).toLocaleString('fa-IR')}</span>
         <button class="btn btn-sm" data-bk-open="${j.id}">مدیریت</button></div>`).join('')
-      : 'هنوز عملیاتی انجام نشده.';
+      : (jobList.length ? 'موردی پیدا نشد.' : 'هنوز عملیاتی انجام نشده.');
     $$('[data-bk-open]', el).forEach(b => b.onclick = () => openJob(b.dataset.bkOpen, true));
   };
 
@@ -1435,8 +1474,10 @@ async function renderBulkOps() {
         <button class="btn btn-sm" data-bk-act="enable">🟢 فعال‌سازی</button>
         <button class="btn btn-sm" data-bk-act="disable">🔴 غیرفعال‌سازی</button>
         <button class="btn btn-sm" data-bk-act="extend">➕ تمدید / افزودن حجم</button>
+        <button class="btn btn-sm" data-bk-act="reduce">➖ کاهش حجم / زمان</button>
         ${info.dsub_enabled ? '<button class="btn btn-sm" data-bk-act="regen">🔄 تازه‌سازی لینک</button>' : ''}
         <button class="btn btn-sm" data-bk-act="delete" style="color:var(--danger, #ff6b52)">🗑 حذف سرویس‌ها</button>
+        ${job.gone_count ? '<button class="btn btn-sm" data-bk-act="prune">🧹 پاکسازی حذف‌شده‌ها از لیست</button>' : ''}
       </div>
       <p class="card-sub" id="bk-sel-hint"></p>
       <div id="bk-act-status"></div>`;
@@ -1451,18 +1492,21 @@ async function renderBulkOps() {
         <select class="input" id="bk-state" style="width:auto">
           <option value="">همه‌ی وضعیت‌ها</option><option value="on">فعال</option><option value="off">غیرفعال</option><option value="gone">حذف‌شده</option>
         </select>
+        <button class="btn btn-sm" type="button" id="bk-invert">معکوس انتخاب</button>
+        <button class="btn btn-sm" type="button" id="bk-usage">📊 مصرف</button>
       </div>
       <div style="max-height:360px;overflow:auto;border:1px solid var(--border, #2a2f3a);border-radius:10px;margin-top:8px">
         <table class="table" style="width:100%;font-size:12.5px">
-          <thead><tr>${canManage ? '<th style="width:32px"><input type="checkbox" id="bk-sel-all"></th>' : ''}<th>سرویس</th><th>وضعیت</th><th>انقضا</th><th></th></tr></thead>
+          <thead><tr>${canManage ? '<th style="width:32px"><input type="checkbox" id="bk-sel-all"></th>' : ''}<th>سرویس</th><th>وضعیت</th><th>مصرف (گیگ)</th><th>انقضا</th><th></th></tr></thead>
           <tbody>${items.map(i => `
-            <tr data-bk-name="${esc(String(i.username).toLowerCase())}" data-bk-state="${i.gone ? 'gone' : i.enabled ? 'on' : 'off'}">${canManage ? `<td>${i.manageable ? `<input type="checkbox" data-bk-sel="${i.item_id}">` : ''}</td>` : ''}
+            <tr data-bk-name="${esc(String(i.username).toLowerCase())}" data-bk-state="${i.gone ? 'gone' : i.enabled ? 'on' : 'off'}">${canManage ? `<td>${i.manageable ? `<input type="checkbox" data-bk-sel="${i.item_id}" ${selected.has(i.item_id) ? 'checked' : ''}>` : ''}</td>` : ''}
               <td dir="ltr" style="font-family:monospace">${esc(i.username)}</td>
               <td>${i.gone ? '<span class="chip" style="color:#94A3B8">حذف‌شده</span>'
                 : i.enabled === null ? '<span class="chip">—</span>'
                 : i.enabled ? '<span class="chip" style="color:#34D399">فعال</span>' : '<span class="chip" style="color:#FB7185">غیرفعال</span>'}</td>
+              <td dir="ltr" data-bk-use="${i.item_id}">${usage[i.item_id] ? `${usage[i.item_id].used_gb} / ${usage[i.item_id].limit_gb || '∞'}` : '—'}</td>
               <td>${i.expires_at && String(i.expires_at).trim() ? fmtDate(i.expires_at) : '—'}</td>
-              <td>${i.link ? `<button class="btn btn-sm" data-bk-link="${i.item_id}">کپی لینک</button>` : ''}</td></tr>`).join('')}
+              <td>${i.link ? `<button class="btn btn-sm" data-bk-link="${i.item_id}">کپی لینک</button>` : ''}${canManage && i.manageable ? ` <button class="btn btn-sm" data-bk-one="${i.enabled ? 'disable' : 'enable'}" data-bk-id="${i.item_id}" title="${i.enabled ? 'غیرفعال‌سازی' : 'فعال‌سازی'}">${i.enabled ? '⏸' : '▶️'}</button> <button class="btn btn-sm" data-bk-one="extend" data-bk-id="${i.item_id}" title="تمدید / افزودن حجم">➕</button> ${!i.node ? `<button class="btn btn-sm" data-bk-one="reduce" data-bk-id="${i.item_id}" title="کاهش حجم / زمان">➖</button> <button class="btn btn-sm" data-bk-one="regen" data-bk-id="${i.item_id}" title="تازه‌سازی لینک">🔄</button>` : ''} <button class="btn btn-sm" data-bk-one="delete" data-bk-id="${i.item_id}" title="حذف">🗑</button>` : ''}</td></tr>`).join('')}
           </tbody></table></div>`;
   };
 
@@ -1475,6 +1519,10 @@ async function renderBulkOps() {
     const payload = { action, item_ids: selected.size ? [...selected] : null, ...(extra || {}) };
     try {
       const st = await apiPost(`/bulk/jobs/${job.id}/action`, payload);
+      if (action === 'prune') {
+        toast(`${st.ok} رکورد پاک شد.`);
+        openJob(job.id, false); loadHistory(); return;
+      }
       showActionStatus(job, st);
       pollAction(job);
     } catch (e) { handleErr(e); }
@@ -1515,9 +1563,9 @@ async function renderBulkOps() {
     }, 1500);
   };
 
-  const askExtend = job => {
-    openModal('تمدید / افزودن حجم', `
-      <p class="card-sub">مقدار واردشده به هر سرویس انتخاب‌شده اضافه می‌شود (${selected.size ? selected.size + ' سرویس انتخاب‌شده' : 'همه‌ی سرویس‌های دسته'}).</p>
+  const askExtend = (job, action) => {
+    openModal(BULK_ACTION_LABEL[action], `
+      <p class="card-sub">مقدار واردشده ${action === 'reduce' ? 'از هر سرویس کم' : 'به هر سرویس اضافه'} می‌شود (${selected.size ? selected.size + ' سرویس انتخاب‌شده' : 'همه‌ی سرویس‌های دسته'}).</p>
       <div class="form-grid">
         <label class="field"><span>حجم (گیگ)</span><input class="input" id="bk-x-vol" type="number" min="0" step="any" value="0" dir="ltr"></label>
         <label class="field"><span>روز</span><input class="input" id="bk-x-days" type="number" min="0" value="0" dir="ltr"></label>
@@ -1528,7 +1576,7 @@ async function renderBulkOps() {
         const volume_gb = parseFloat($('#bk-x-vol', body).value) || 0;
         const days = parseInt($('#bk-x-days', body).value, 10) || 0;
         if (volume_gb <= 0 && days <= 0) return toast('حجم یا روز را وارد کن.', true);
-        close(); runAction(job, 'extend', { volume_gb, days });
+        close(); runAction(job, action, { volume_gb, days });
       };
     });
   };
@@ -1561,7 +1609,12 @@ async function renderBulkOps() {
             <button class="btn" id="bk-txt">⬇️ دانلود TXT</button>
             <button class="btn" id="bk-csv">⬇️ دانلود CSV (نام + لینک)</button>
             <button class="btn" id="bk-copy-sel">📋 کپی لینک‌های انتخاب‌شده</button>
-          </div>` : ''}
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px">
+            <input class="input" id="bk-fmt" dir="ltr" style="flex:1;min-width:180px" value="${esc(BULK_COPY_FORMAT)}">
+            <button class="btn" id="bk-copy-fmt">📋 کپی با قالب</button>
+          </div>
+          <p class="card-sub">متغیرهای قالب خروجی: <bdi dir="ltr">{n} {name} {link} {gb} {days} {expiry} \\n</bdi></p>` : ''}
         ${bulkIsActive(job) ? '<p class="card-sub">صفحه را نبند؛ ساخت در پس‌زمینه ادامه دارد و هر زمان می‌توانی از «دسته‌های ساخته‌شده» برگردی.</p>' : ''}
         ${actionBar(job)}
         ${itemsTable(job)}
@@ -1570,7 +1623,8 @@ async function renderBulkOps() {
       $('#bk-copy').onclick = () => bulkCopy(links.join('\n'), `${links.length} لینک کپی شد.`);
       $('#bk-txt').onclick = () => bulkDownload(`subs-${job.id}.txt`, links.join('\n'));
       $('#bk-csv').onclick = () => bulkDownload(`subs-${job.id}.csv`,
-        'username,link\n' + (job.usernames || []).map((u, i) => `${u},${links[i] || ''}`).join('\n'), 'text/csv');
+        ['username,link,status,expires_at,volume_gb', ...(job.items_detail || []).filter(i => i.link).map(i =>
+          [i.username, i.link, i.enabled === false ? 'disabled' : 'active', i.expires_at || '', i.volume_gb ?? ''].map(bulkCsvCell).join(','))].join('\n'), 'text/csv');
     }
     $$('[data-bk-link]', $('#bk-job')).forEach(b => b.onclick = () => {
       const it = (job.items_detail || []).find(x => String(x.item_id) === b.dataset.bkLink);
@@ -1601,6 +1655,42 @@ async function renderBulkOps() {
       if (!pick.length) return toast('لینکی برای کپی وجود ندارد.', true);
       bulkCopy(pick.map(i => i.link).join('\n'), `${pick.length} لینک کپی شد.`);
     };
+    const picked = () => (job.items_detail || []).filter(i => i.link && (selected.size ? selected.has(i.item_id) : true));
+    const fmtBtn = $('#bk-copy-fmt');
+    if (fmtBtn) fmtBtn.onclick = () => {
+      const tpl = $('#bk-fmt').value || BULK_COPY_FORMAT;
+      bulkCopy(picked().map((i, n) => bulkFormat(tpl, i, n + 1)).join('\n'), `${picked().length} مورد کپی شد.`);
+    };
+    const invert = $('#bk-invert');
+    if (invert) invert.onclick = () => {
+      visibleRows().forEach(tr => {
+        const c = tr.querySelector('[data-bk-sel]');
+        if (c) { c.checked = !c.checked; c.onchange(); }
+      });
+    };
+    const useBtn = $('#bk-usage');
+    if (useBtn) useBtn.onclick = async () => {
+      useBtn.disabled = true;
+      try {
+        usage = await apiGet(`/bulk/jobs/${job.id}/usage`);
+        $$('[data-bk-use]', $('#bk-job')).forEach(td => {
+          const u = usage[td.dataset.bkUse];
+          if (u) td.textContent = `${u.used_gb} / ${u.limit_gb || '∞'}`;
+        });
+      } catch (e) { handleErr(e); }
+      useBtn.disabled = false;
+    };
+    $$('[data-bk-one]', $('#bk-job')).forEach(b => b.onclick = () => {
+      const id = parseInt(b.dataset.bkId, 10), act = b.dataset.bkOne;
+      const run = () => { selected.clear(); selected.add(id); runAction(job, act); };
+      selected.clear(); selected.add(id);
+      if (act === 'extend' || act === 'reduce') return askExtend(job, act);
+      if (act === 'regen') return askConfirm(job, act, 'توکن ساب این سرویس تازه می‌شود و لینک قبلی از کار می‌افتد. مطمئنی؟');
+      if (act !== 'delete') return run();
+      openModal('حذف سرویس', `<p style="font-size:13px;line-height:2">این سرویس برای همیشه حذف می‌شود. مطمئنی؟</p>
+        <div class="modal-actions"><button class="btn btn-primary" id="bk-one-ok">بله، حذف کن</button></div>`,
+      (body, close) => { $('#bk-one-ok', body).onclick = () => { close(); run(); }; });
+    });
     const resume = $('#bk-resume');
     if (resume) resume.onclick = async () => {
       resume.disabled = true;
@@ -1616,7 +1706,8 @@ async function renderBulkOps() {
     $$('[data-bk-act]', $('#bk-job')).forEach(b => b.onclick = () => {
       const act = b.dataset.bkAct;
       const scope = selected.size ? `${selected.size} سرویس انتخاب‌شده` : `همه‌ی ${(job.items_detail || []).filter(i => i.manageable).length} سرویس این دسته`;
-      if (act === 'extend') return askExtend(job);
+      if (act === 'extend' || act === 'reduce') return askExtend(job, act);
+      if (act === 'prune') return runAction(job, act);
       if (act === 'delete') return askConfirm(job, act, `${scope} هم از پنل VPN و هم از دیتابیس <strong>برای همیشه حذف</strong> می‌شود. این کار برگشت‌پذیر نیست. مطمئنی؟`);
       if (act === 'regen') return askConfirm(job, act, `توکن ساب ${scope} تازه می‌شود و لینک‌های قبلی از کار می‌افتند. مطمئنی؟`);
       askConfirm(job, act, `${BULK_ACTION_LABEL[act]} روی ${scope} اعمال می‌شود. مطمئنی؟`);
@@ -1648,6 +1739,7 @@ async function renderBulkOps() {
     try {
       const job = await apiGet('/bulk/jobs/' + id);
       selected.clear();
+      usage = {};
       if (BULK_ACT_POLL) { clearInterval(BULK_ACT_POLL); BULK_ACT_POLL = null; }
       showJob(job);
       if (scroll) $('#bk-job').scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -1671,6 +1763,7 @@ async function renderBulkOps() {
       } catch (e) { clearInterval(BULK_POLL); BULK_POLL = null; handleErr(e); }
     }, 1500);
   };
+  $('#bk-hsearch').oninput = renderHistory;
   loadHistory();
 
   $('#bk-start').onclick = () => {
@@ -1688,7 +1781,8 @@ async function renderBulkOps() {
       $('#bk-confirm', body).onclick = async () => {
         const btn = $('#bk-confirm', body); btn.disabled = true; btn.textContent = 'در حال شروع...';
         try {
-          const job = await apiPost('/bulk/provision', { product_id: pid, quantity: qty, user_id: uid || null });
+          const job = await apiPost('/bulk/provision', { product_id: pid, quantity: qty, user_id: uid || null,
+            name_template: $('#bk-name').value.trim(), name_start: parseInt($('#bk-start-n').value, 10) || 0 });
           if (label) await apiPut(`/bulk/jobs/${job.id}/label`, { label }).catch(() => null);
           close(); openJob(job.id, false); loadHistory();
         } catch (e) { close(); handleErr(e); }
@@ -1964,13 +2058,15 @@ async function renderResellerSelfService() {
   const supply = d.supply || {};
   const fixed = d.inventory || [];
   const services = d.services || [];
-  const canCustom = supply.model === 'volume_credit';
+  const canCustom = ['volume_credit', 'hybrid'].includes(supply.model);
   setContent(`
     <div class="hero" style="margin-bottom:16px">
       <div><h2>نمایندگی من</h2><p class="card-sub">این بخش فقط برای مصرف موجودی خودت است؛ هیچ دسترسی مدیریتی به کاتالوگ یا پنل اصلی نداری.</p></div>
     </div>
     <div class="stats-grid" style="margin-bottom:16px">
-      <div class="stat-card"><span class="label">مدل تأمین</span><span class="value">${supply.model === 'fixed_product' ? 'محصول آماده' : 'اعتبار حجمی'}</span></div>
+      ${d.membership?.reseller_tier ? `<div class="stat-card"><span class="label">سطح و پایان عضویت</span><strong>${esc(d.membership.title || d.membership.reseller_tier)} · ${esc(d.membership.reseller_expires_at?.slice(0,10) || 'دائمی')}</strong></div>` : ''}
+      ${d.commission_stats ? `<div class="stat-card"><span class="label">پورسانت درون‌باتی (تومان)</span><span class="value">${fmt(d.commission_stats.total_commission)}</span><small>${fmt(d.commission_stats.paid_orders)} سفارش · ${fmt(d.commission_stats.customers)} مشتری</small></div>` : ''}
+      <div class="stat-card"><span class="label">مدل تأمین</span><span class="value">${resellerSupplyLabel(supply.model)}</span></div>
       <div class="stat-card"><span class="label">اعتبار حجمی</span><span class="value mono">${fmt(supply.credit_gb || 0)} GB</span></div>
       <div class="stat-card"><span class="label">سرویس‌های من</span><span class="value mono">${fmt(services.length)}</span></div>
     </div>
@@ -2138,22 +2234,31 @@ function wireDashRangeBar(onChange) {
 function resellerTierMeta() {
   const p = ME?.reseller_profile;
   if (!p) return null;
-  const vip = String(p.tier_code || '').toLowerCase() === 'vip';
+  const vip = !!p.panel_analytics;
   return {
     code: vip ? 'vip' : 'gold',
     title: p.tier_title || (vip ? 'VIP' : 'طلایی'),
     icon: p.tier_icon || (vip ? '💎' : '🥇'),
-    subtitle: vip ? 'مرکز فرماندهی فروش و اعتبار VIP' : 'مرکز عملیات فروش نمایندگی طلایی',
+    subtitle: vip ? 'مرکز فرماندهی فروش و اعتبار' : 'مرکز عملیات فروش نمایندگی',
   };
+}
+
+function resellerSupplyLabel(model) {
+  return model === 'fixed_product' ? 'محصول آماده' : model === 'hybrid' ? 'حجم + محصول' : 'اعتبار حجمی';
+}
+
+function resellerCreditCardHtml(balance) {
+  return `<div class="stat-card"><span class="label">اعتبار حجمی باقیمانده</span><span class="value mono">${fmt(balance.credit_gb || 0)} <small>GB</small></span></div>`;
 }
 
 function resellerBalanceChartHtml(balance) {
   if (!balance) return '<div class="card-sub">داده‌ای در دسترس نیست.</div>';
-  if (balance.model === 'fixed_product') {
+  if (balance.model !== 'volume_credit') {
+    const credit = balance.model === 'hybrid' ? resellerCreditCardHtml(balance) : '';
     const rows = balance.products || [];
-    if (!rows.length) return '<div class="card-sub">محصول فعالی برای این نمایندگی ثبت نشده.</div>';
+    if (!rows.length) return credit + '<div class="card-sub">محصول فعالی برای این نمایندگی ثبت نشده.</div>';
     const max = Math.max(...rows.map(r => r.qty_remaining), 1);
-    return rows.map(r => `
+    return credit + rows.map(r => `
       <div style="margin-bottom:10px">
         <div style="display:flex;justify-content:space-between;font-size:13px;margin-bottom:4px">
           <span>${esc(r.name)}</span><span class="mono">${fmt(r.qty_remaining)}</span>
@@ -2163,20 +2268,20 @@ function resellerBalanceChartHtml(balance) {
         </div>
       </div>`).join('');
   }
-  return `<div class="stat-card"><span class="label">اعتبار حجمی باقیمانده</span><span class="value mono">${fmt(balance.credit_gb || 0)} <small>GB</small></span></div>`;
+  return resellerCreditCardHtml(balance);
 }
 
 async function renderResellerTierDashboard() {
   const p = ME.reseller_profile || {};
   const meta = resellerTierMeta();
   const vip = meta.code === 'vip';
-  const supplyText = p.supply_model === 'fixed_product' ? 'محصول آماده' : 'اعتبار حجمی';
+  const supplyText = resellerSupplyLabel(p.supply_model);
   const heroClass = vip ? 'reseller-tier-hero vip' : 'reseller-tier-hero gold';
   setContent(`
     <div class="${heroClass}">
       <div class="reseller-tier-orb">${meta.icon}</div>
       <div class="reseller-tier-copy">
-        <span class="reseller-tier-kicker">SHOPVPN · ${vip ? 'VIP COMMAND' : 'GOLD OPERATIONS'}</span>
+        <span class="reseller-tier-kicker">SHOPVPN · ${vip ? 'VIP COMMAND' : 'OPERATIONS'}</span>
         <h2>${meta.icon} پنل نمایندگی ${esc(meta.title)}</h2>
         <p>${meta.subtitle}</p>
       </div>
@@ -2209,7 +2314,7 @@ async function renderResellerTierDashboard() {
         </div>
       </div>
       <div class="card reseller-command-card">
-        <div class="card-head"><h3>${vip ? '💎 مزیت‌های VIP' : '🥇 وضعیت Gold'}</h3><span class="card-sub">سطح فعال حساب</span></div>
+        <div class="card-head"><h3>${meta.icon} ${esc(meta.title)}</h3><span class="card-sub">سطح فعال حساب</span></div>
         <div class="reseller-feature-list">
           ${vip ? `
             <div>📊 <b>گزارش حرفه‌ای</b><span>تحلیل فروش و مصرف اعتبار در یک نگاه</span></div>
@@ -2217,7 +2322,7 @@ async function renderResellerTierDashboard() {
             <div>🛡️ <b>کنترل کامل‌تر</b><span>ابزارهای بیشتر بدون نمایش گزینه‌های نامرتبط</span></div>` : `
             <div>📦 <b>فروش محصولی</b><span>تمرکز پنل روی فروش و موجودی محصول آماده</span></div>
             <div>⚡ <b>عملیات سریع</b><span>ساخت و مدیریت سرویس بدون شلوغی پنل</span></div>
-            <div>🛡️ <b>محیط اختصاصی</b><span>فقط ابزارهایی که برای Gold لازم است</span></div>`}
+            <div>🛡️ <b>محیط اختصاصی</b><span>فقط ابزارهای لازم برای این سطح</span></div>`}
         </div>
       </div>
     </div>
@@ -2233,7 +2338,7 @@ async function renderResellerTierDashboard() {
 }
 
 async function renderDashboard() {
-  if (ME?.tenant && ['gold','vip'].includes(String(ME?.reseller_profile?.tier_code || '').toLowerCase())) {
+  if (ME?.tenant && ['fixed_product','volume_credit','hybrid'].includes(ME?.reseller_profile?.tier_model)) {
     await renderResellerTierDashboard();
     return;
   }
@@ -5189,12 +5294,12 @@ function openMakeResellerTierModal(tgId, closeUserModal, tiers, opts = {}) {
       const t = currentTier();
       const features = [t.has_dedicated_bot && 'بات مستقل', t.has_web_panel && 'پنل وب', t.has_miniapp && 'مینی‌اپ'].filter(Boolean);
       $('#mr-tier-info', body).textContent = [t.summary, features.length ? `${settingsUiText('\u0627\u0645\u06a9\u0627\u0646\u0627\u062a')}: ${features.join(', ')}` : ''].filter(Boolean).join(' | ');
-      show('#mr-percent-wrap', t.model === 'commission');
-      show('#mr-discount-wrap', t.model === 'discount' && t.code === 'silver');
-      show('#mr-volume-wrap', t.model === 'volume_credit');
+      show('#mr-percent-wrap', t.cap_commission);
+      show('#mr-discount-wrap', t.personal_discount);
+      show('#mr-volume-wrap', ['volume_credit', 'hybrid'].includes(t.model));
       show('#mr-fixed-wrap', t.model === 'fixed_product');
-      show('#mr-panel-wrap', t.model === 'volume_credit' || t.model === 'fixed_product');
-      if (t.model === 'commission') {
+      show('#mr-panel-wrap', ['volume_credit', 'fixed_product', 'hybrid'].includes(t.model));
+      if (t.cap_commission) {
         const low = t.commission_min || 1;
         const high = t.commission_max || 100;
         $('#mr-percent-hint', body).textContent = `درصدی از هر خرید مشتریانی که با لینک اختصاصی او وارد شوند به کیف پولش واریز می‌شود (بازه مجاز: ${low} تا ${high}).`;
@@ -5208,7 +5313,7 @@ function openMakeResellerTierModal(tgId, closeUserModal, tiers, opts = {}) {
       if (sel) sel.insertAdjacentHTML('beforeend', panels.map(p => `<option value="${p.id}">${esc(p.name)}</option>`).join(''));
     }).catch(() => {});
 
-    apiGet('/reseller-fixed-products').then(products => {
+    const loadProducts = () => apiGet(`/reseller-fixed-products?tier=${encodeURIComponent(currentTier().code)}`).then(products => {
       const wrap = $('#mr-fixed-products', body);
       if (!wrap) return;
       wrap.innerHTML = products.length
@@ -5220,6 +5325,8 @@ function openMakeResellerTierModal(tgId, closeUserModal, tiers, opts = {}) {
           </label>`).join('')
         : '<div class="hint-text">محصول خودکار فعالی برای تخصیص وجود ندارد.</div>';
     }).catch(() => {});
+    tierSel.addEventListener('change', loadProducts);
+    loadProducts();
 
     $('#mr-submit', body).addEventListener('click', async () => {
       const t = currentTier();
@@ -5227,17 +5334,19 @@ function openMakeResellerTierModal(tgId, closeUserModal, tiers, opts = {}) {
         tier_code: t.code,
         note: $('#mr-note', body).value.trim() || null,
       };
-      if (t.model === 'commission') {
+      if (t.cap_commission) {
         const percent = Number($('#mr-percent', body).value);
         const low = t.commission_min || 1;
         const high = t.commission_max || 100;
         if (!percent || percent < low || percent > high) { toast(`درصد کمیسیون باید بین ${low} تا ${high} باشد.`, true); return; }
         payload.percent = percent;
-      } else if (t.model === 'discount') {
+      }
+      if (t.personal_discount) {
         const discount = Number($('#mr-discount', body).value);
-        if (!discount || discount < 1 || discount > 100) { toast('درصد تخفیف نقره‌ای باید بین ۱ تا ۱۰۰ باشد.', true); return; }
+        if (!discount || discount < 1 || discount > 100) { toast('درصد تخفیف باید بین ۱ تا ۱۰۰ باشد.', true); return; }
         payload.discount_percent = discount;
-      } else if (t.model === 'fixed_product') {
+      }
+      if (t.model === 'fixed_product') {
         const items = $$('.mr-product-check', body).filter(x => x.checked).map(ch => {
           const qtyEl = $$(`.mr-product-qty[data-product-id="${ch.dataset.productId}"]`, body)[0];
           return { product_id: Number(ch.dataset.productId), quantity: Number(qtyEl?.value || 0) };
@@ -5246,12 +5355,12 @@ function openMakeResellerTierModal(tgId, closeUserModal, tiers, opts = {}) {
         payload.supply_items = items;
         payload.supply_product_id = items[0].product_id;
         payload.supply_qty = items[0].quantity;
-      } else if (t.model === 'volume_credit') {
+      } else if (['volume_credit', 'hybrid'].includes(t.model)) {
         const volume_gb = Number($('#mr-volume', body).value);
         if (!volume_gb || volume_gb <= 0) { toast('حجم اعتبار اولیه نامعتبر است.', true); return; }
         payload.volume_gb = volume_gb;
       }
-      if (t.model === 'volume_credit' || t.model === 'fixed_product') {
+      if (['volume_credit', 'fixed_product', 'hybrid'].includes(t.model)) {
         payload.panel_server_id = $('#mr-panel', body).value ? Number($('#mr-panel', body).value) : null;
       }
       if (isChange && !confirm('تایید می‌کنی؟ وضعیت نمایندگیِ فعلی این کاربر کامل پاک و سطح جدید از نو تنظیم می‌شود.')) return;
@@ -6777,11 +6886,15 @@ const TIER_NUM_FIELDS = [
   ['min_qty', 'حداقل تعداد خرید (خرید عمده محصول)'],
   ['min_volume_gb', 'حداقل حجم خرید به گیگ (اعتبار حجمی)'],
   ['credit_limit_toman', 'سقف اعتبار پس‌پرداخت به تومان (۰=بدون اعتبار)'],
+  ['duration_days', 'مدت هر دوره به روز (۰ یا خالی=دائمی)'],
+  ['membership_fee_toman', 'هزینه‌ی هر تمدید از کیف پول به تومان (۰=رایگان)'],
 ];
-const TIER_FLAG_FIELDS = [
-  ['has_miniapp', 'مینی‌اپ اختصاصی'], ['has_web_panel', 'پنل وب'],
-  ['has_dedicated_bot', 'بات مستقل'], ['auto_approve', 'تایید خودکار درخواست (سطح تخفیفی)'],
+const TIER_FLAG_GROUPS = [
+  ['درآمد و تخفیف', [['cap_commission', 'کمیسیون از خرید مشتریان با لینک اختصاصی'], ['cap_discount', 'تخفیف خرید در ربات اصلی (دائمی و پلکانی)'], ['personal_discount', 'درصد تخفیف اختصاصی برای هر نماینده']]],
+  ['فروشگاه (فقط با تأمین محصول یا حجم)', [['has_dedicated_bot', 'بات مستقل'], ['has_miniapp', 'مینی‌اپ اختصاصی'], ['has_web_panel', 'پنل وب'], ['panel_analytics', 'دسترسی آمار در پنل'], ['panel_discounts', 'دسترسی کد تخفیف و بنر در پنل']]],
+  ['درخواست', [['accepts_new', 'پذیرش درخواست جدید (خاموش: فقط اعضای فعلی می‌مانند)'], ['auto_approve', 'تایید خودکار درخواست (سطح بدون تأمین)']]],
 ];
+const TIER_SUPPLY_OPTIONS = [['', 'بدون تأمین (خرید از ربات اصلی)'], ['fixed_product', 'خرید عمده محصول آماده'], ['volume_credit', 'اعتبار حجمی'], ['hybrid', 'اعتبار حجمی + محصول آماده']];
 function tierSummaryLine(t) {
   const parts = [];
   if (t.commission_min !== null || t.commission_max !== null) parts.push(`کمیسیون ${fmt(t.commission_min ?? 0)} تا ${fmt(t.commission_max ?? 100)}٪`);
@@ -6792,12 +6905,16 @@ function tierSummaryLine(t) {
   [['has_miniapp', 'مینی‌اپ'], ['has_web_panel', 'پنل وب'], ['has_dedicated_bot', 'بات مستقل']].forEach(([k, l]) => { if (t[k]) parts.push(l); });
   return parts.join(' · ') || '—';
 }
-function openTierEditor(t, reload) {
-  const isDiscount = t.model === 'discount';
-  const numFields = isDiscount ? TIER_NUM_FIELDS.filter(([k]) => k === 'permanent_discount_percent' || k === 'credit_limit_toman') : TIER_NUM_FIELDS;
-  const flagFields = isDiscount ? TIER_FLAG_FIELDS.filter(([k]) => k === 'auto_approve') : TIER_FLAG_FIELDS;
-  const nums = numFields.map(([k, label]) => `<label class="field"><span>${label}</span><input class="input" id="tier-${k}" type="number" min="0" value="${t[k] ?? ''}"></label>`).join('');
-  const flags = flagFields.map(([k, label]) => `<label class="field"><span><input type="checkbox" id="tier-${k}" ${t[k] ? 'checked' : ''}> ${label}</span></label>`).join('');
+async function openTierEditor(t, reload) {
+  let panels = [], products = [];
+  try { [panels, products] = await Promise.all([apiGet('/reseller-panels-lite'), apiGet('/reseller-fixed-products')]); } catch (e) { handleErr(e); return; }
+  const allowed = new Set(String(t.allowed_product_ids || '').split(',').filter(Boolean));
+  const scope = `<label class="field"><span>پنل پیش‌فرض نماینده‌های این سطح</span><select class="input" id="tier-default_panel_id"><option value="">خودکار</option>${panels.map(p => `<option value="${p.id}" ${t.default_panel_id === p.id ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select></label>
+      <strong style="font-size:13px">محصولات آماده‌ی مجاز (هیچ‌کدام: همه)</strong>
+      ${products.map(p => `<label class="field"><span><input type="checkbox" class="tier-product" value="${p.id}" ${allowed.has(String(p.id)) ? 'checked' : ''}> ${esc(p.name)}</span></label>`).join('')}`;
+  const nums = TIER_NUM_FIELDS.map(([k, label]) => `<label class="field"><span>${label}</span><input class="input" id="tier-${k}" type="number" min="0" value="${t[k] ?? ''}"></label>`).join('');
+  const flags = TIER_FLAG_GROUPS.map(([group, fields]) => `<strong style="font-size:13px">${group}</strong>` + fields.map(([k, label]) => `<label class="field"><span><input type="checkbox" id="tier-${k}" ${t[k] ? 'checked' : ''}> ${label}</span></label>`).join('')).join('');
+  const supply = `<label class="field"><span>نوع تأمین</span><select class="input" id="tier-supply_mode">${TIER_SUPPLY_OPTIONS.map(([v, l]) => `<option value="${v}" ${t.supply_mode === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>`;
   openModal(`ویرایش سطح ${esc(t.title)}`, `
     <div class="form-grid">
       <div class="form-row">
@@ -6807,7 +6924,7 @@ function openTierEditor(t, reload) {
       <input class="input" id="tier-summary" placeholder="توضیح کوتاه (داخل لیست سطح‌ها)" value="${esc(t.summary)}">
       <input class="input" id="tier-description" placeholder="توضیح کامل (کارت جزئیات)" value="${esc(t.description)}">
       <label class="field"><span>ترتیب نمایش</span><input class="input" id="tier-sort_order" type="number" value="${t.sort_order}"></label>
-      ${nums}${flags}
+      ${supply}${flags}${scope}${nums}
       <button class="btn btn-primary" id="tier-save">ذخیره</button>
     </div>`, (b, close) => {
     $('#tier-save', b).addEventListener('click', async () => {
@@ -6816,16 +6933,103 @@ function openTierEditor(t, reload) {
         summary: $('#tier-summary', b).value.trim(), description: $('#tier-description', b).value.trim(),
         sort_order: Number($('#tier-sort_order', b).value) || 0,
       };
-      numFields.forEach(([k]) => { const v = $('#tier-' + k, b).value; payload[k] = v === '' ? null : Number(v); });
-      flagFields.forEach(([k]) => { payload[k] = $('#tier-' + k, b).checked; });
+      payload.supply_mode = $('#tier-supply_mode', b).value;
+      payload.default_panel_id = Number($('#tier-default_panel_id', b).value) || null;
+      payload.allowed_product_ids = $$('.tier-product:checked', b).map(x => x.value).join(',');
+      TIER_NUM_FIELDS.forEach(([k]) => { const v = $('#tier-' + k, b).value; payload[k] = v === '' ? null : Number(v); });
+      TIER_FLAG_GROUPS.flatMap(g => g[1]).forEach(([k]) => { payload[k] = $('#tier-' + k, b).checked; });
       try { await apiPut(`/reseller-tiers/${t.code}`, payload); toast('ذخیره شد.'); close(); reload(); } catch (e) { handleErr(e); }
     });
   });
 }
+async function renderMembershipOps(filters = {}) {
+  const {members, discounts} = await apiGet('/membership-ops');
+  const statuses = {active:'فعال', soon:'تا ۷ روز مانده', expired:'منقضی', paused:'تعلیق دستی', permanent:'دائمی'};
+  const actions = {activate:'فعال‌سازی',renew:'تمدید',gift:'تمدید هدیه',pause:'تعلیق',resume:'رفع تعلیق',note:'یادداشت',expired:'انقضا'};
+  const tiers = new Map(members.map(m => [m.reseller_tier, m.title || m.reseller_tier]));
+  const expiry = m => m.status === 'paused' ? 'متوقف' : m.reseller_expires_at?.slice(0,10) || 'دائمی';
+  const name = m => [m.first_name,m.username && '@'+m.username].filter(Boolean).join(' ') || '—';
+  const options = pairs => Array.from(pairs, ([key,val]) => `<option value="${esc(key)}">${esc(val)}</option>`).join('');
+  setContent(`<section id="membershipOps">
+    <div class="hero"><div><h2>مدیریت عضویت نمایندگان</h2><p class="card-sub">مبالغ به تومان است. فروش و پورسانت فقط سفارش‌های ثبت‌شده در دفتر کمیسیون درون‌باتی را شامل می‌شود.</p></div></div>
+    <div class="stats-grid" id="moSummary"></div>
+    <details class="card" style="padding:16px;margin-block:16px"><summary>تخفیف تمدید چنددوره‌ای</summary>
+      <form id="moPolicy" class="toolbar">${[3,6,12].map((n,i)=>`<label>${n} دوره (%) <input type="number" min="0" max="80" required style="width:80px" value="${discounts[i]}"></label>`).join('')}<button class="btn btn-primary">ذخیره</button></form>
+      <small>برای تمام سطوح پولی زمان‌دار، از صفر تا ۸۰ درصد. تمدید یک دوره با قیمت کامل است.</small>
+    </details>
+    <div class="card"><div class="toolbar"><input id="moQuery" placeholder="نام، نام کاربری یا آیدی"><select id="moStatus"><option value="">همه وضعیت‌ها</option>${options(Object.entries(statuses))}</select>
+      <select id="moTier"><option value="">همه سطوح</option>${options(tiers)}</select><button class="btn" id="moCSV">خروجی CSV</button></div>
+      <div class="table-wrap"><table><thead><tr><th>نماینده</th><th>سطح</th><th>وضعیت</th><th>انقضا (UTC)</th><th>گیگ</th><th>سفارش</th><th>فروش</th><th>پورسانت</th><th>عضویت دریافتی</th><th></th></tr></thead><tbody></tbody></table></div>
+      <div class="toolbar"><button class="btn" id="moPrev">قبلی</button><span id="moPage"></span><button class="btn" id="moNext">بعدی</button></div>
+      <p class="card-sub" style="padding:10px">عضویت دریافتی فقط برداشت‌های ثبت‌شده در دفتر جدید عضویت را نشان می‌دهد. مانده پس از پورسانت، سود خالص نیست.</p></div></section>`);
+  const el = id => document.getElementById('mo'+id);
+  const body = document.querySelector('#membershipOps tbody');
+  let page = filters.page || 0, rows;
+  const state = () => ({Query:el('Query').value,Status:el('Status').value,Tier:el('Tier').value,page});
+  function draw() {
+    const {Query,Status,Tier} = state();
+    rows = members.filter(m => (!Tier || m.reseller_tier === Tier) && (!Status || m.status === Status) && `${name(m)} ${m.telegram_id}`.toLowerCase().includes(Query.trim().toLowerCase()));
+    const sum = key => rows.reduce((s,m)=>s+Number(m[key]||0),0);
+    const cards = [['اعضا',rows.length],['نزدیک انقضا',rows.filter(m=>m.status==='soon').length],['اعتبار (گیگ)',sum('reseller_credit_gb')],['فروش',sum('sales')],['پورسانت',sum('commission')],['مانده پس از پورسانت',sum('sales')-sum('commission')],['عضویت دریافتی',sum('fees')]];
+    el('Summary').innerHTML = cards.map(([k,v])=>`<div class="stat-card"><span class="label">${k}</span><span class="value mono">${fmt(v)}</span></div>`).join('');
+    const pages = Math.max(1, Math.ceil(rows.length/50));
+    page = Math.min(page,pages-1);
+    el('Page').textContent = `${page+1} / ${pages}`;
+    el('Prev').disabled = page===0; el('Next').disabled = page+1>=pages;
+    body.innerHTML = rows.slice(page*50,page*50+50).map(m=>`<tr><td>${esc(name(m))}<br><small>${m.telegram_id}</small></td><td>${esc(tiers.get(m.reseller_tier))}</td><td><span class="badge ${['paused','expired'].includes(m.status)?'badge-rejected':m.status==='soon'?'':'badge-approved'}">${statuses[m.status]}</span></td><td>${esc(expiry(m))}</td>${['reseller_credit_gb','orders','sales','commission','fees'].map(k=>`<td>${fmt(m[k]||0)}</td>`).join('')}<td><button class="btn btn-sm" data-member="${m.telegram_id}">پرونده</button></td></tr>`).join('') || '<tr><td colspan="10">موردی پیدا نشد.</td></tr>';
+  }
+  for (const key of ['Query','Status','Tier']) {
+    el(key).value = filters[key] || '';
+    el(key).oninput = ()=>{page=0;draw();};
+  }
+  el('Prev').onclick=()=>{page--;draw();}; el('Next').onclick=()=>{page++;draw();};
+  el('Policy').onsubmit=async e=>{
+    e.preventDefault();
+    const values = Array.from(e.target.querySelectorAll('input'), i=>Number(i.value));
+    try {await apiPost('/membership-ops/discounts',{values});toast('تخفیف‌ها ذخیره شد.');} catch(err){handleErr(err);}
+  };
+  el('CSV').onclick=()=>{
+    const csv = [['آیدی','نام','سطح','وضعیت','انقضا','گیگ','سفارش','فروش','پورسانت','عضویت دریافتی'], ...rows.map(m=>[m.telegram_id,name(m),tiers.get(m.reseller_tier),statuses[m.status],expiry(m),m.reseller_credit_gb,m.orders,m.sales,m.commission,m.fees])];
+    const cell = v=>'"'+String(v??'').replace(/^\s*[=+@-]/,s=>"'"+s).replace(/"/g,'""')+'"';
+    const a = document.createElement('a');
+    a.href=URL.createObjectURL(new Blob(['\uFEFF'+csv.map(r=>r.map(cell).join(',')).join('\r\n')],{type:'text/csv;charset=utf-8'}));
+    a.download='memberships.csv';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),10000);
+  };
+  body.onclick = async e=>{
+    const m = rows.find(r=>r.telegram_id===Number(e.target.dataset.member));
+    if (!m) return;
+    const path = '/membership-ops/'+m.telegram_id;
+    try {
+      const history = await apiGet(path);
+      const choices = ['note'];
+      if (m.status==='paused') choices.push('resume');
+      else { if(m.status!=='expired') choices.push('pause'); if(m.status!=='permanent') choices.push('gift'); }
+      openModal('پرونده · '+esc(name(m)), `<p>${m.telegram_id} · ${esc(tiers.get(m.reseller_tier))} · ${statuses[m.status]}</p>
+        <textarea maxlength="1000" style="width:100%" placeholder="یادداشت خصوصی مدیر یا دلیل عملیات"></textarea>
+        ${choices.includes('gift')?'<label>روز هدیه <input type="number" min="1" max="3650" value="7"></label>':''}
+        <div class="toolbar">${choices.map(k=>`<button class="btn ${k==='pause'?'btn-danger':'btn-primary'}" data-act="${k}">${actions[k]}</button>`).join('')}</div>
+        <small>در تعلیق دستی زمان باقی‌مانده تا رفع تعلیق حفظ می‌شود.</small><h4>۱۰۰ رویداد اخیر · UTC</h4>
+        ${history.map(h=>`<div style="padding:10px;border-bottom:1px solid var(--border);overflow-wrap:anywhere"><b>${actions[h.action]||esc(h.action)}</b> · ${esc(h.actor)} · ${esc(h.created_at)}<br>${esc(h.tier)} · ${fmt(h.days)} روز · ${fmt(h.amount)} تومان ${h.expiry?' · '+esc(h.expiry.slice(0,10)):''}<div>${esc(h.note)}</div></div>`).join('') || 'هنوز رویدادی ثبت نشده است.'}`, (box,close)=>{
+          const buttons=box.querySelectorAll('[data-act]');
+          buttons.forEach(b=>b.onclick=async()=>{
+            const action=b.dataset.act, note=box.querySelector('textarea').value.trim(), days=action==='gift'?Number(box.querySelector('input').value):0;
+            if(action==='note'&&!note) return toast('یادداشت را بنویسید.');
+            if(action==='gift'&&(!Number.isInteger(days)||days<1||days>3650)) return toast('روز هدیه باید بین ۱ و ۳۶۵۰ باشد.');
+            if(action!=='note'&&!confirm(`${actions[action]} ${days?days+' روز':''} برای ${m.telegram_id}؟`)) return;
+            buttons.forEach(x=>x.disabled=true);
+            try {const saved=state();await apiPost(path,{action,note,days,version:m.version});close();toast('ثبت شد.');if(document.getElementById('membershipOps')) await renderMembershipOps(saved);}
+            catch(err){buttons.forEach(x=>x.disabled=false);handleErr(err);}
+          });
+        });
+    }catch(err){handleErr(err);}
+  };
+  draw();
+}
+
 async function renderResellerTiers() {
   const [tiers, requests] = await Promise.all([apiGet('/reseller-tiers'), apiGet('/reseller-requests?status=pending_review')]);
   const members = {};
-  await Promise.all(tiers.filter(t => t.model === 'discount').map(async t => { members[t.code] = await apiGet(`/reseller-tiers/${t.code}/members`); }));
+  await Promise.all(tiers.filter(t => t.cap_discount).map(async t => { members[t.code] = await apiGet(`/reseller-tiers/${t.code}/members`); }));
   const requestsHtml = requests.length ? `
     <div class="card"><h3 style="margin:12px">درخواست‌های جدید نمایندگی</h3><div class="table-wrap"><table>
       <thead><tr><th>سطح</th><th>کاربر</th><th>آیدی</th><th>عملیات</th></tr></thead>
@@ -6844,11 +7048,14 @@ async function renderResellerTiers() {
         <span style="margin-inline-start:auto"></span>
         <button class="btn btn-sm" data-tier-toggle="${t.code}">${t.is_enabled ? 'غیرفعال‌سازی' : 'فعال‌سازی'}</button>
         <button class="btn btn-primary btn-sm" data-tier-edit="${t.code}">ویرایش</button>
+        <button class="btn btn-sm" data-tier-clone="${t.code}">کپی</button>
+        ${t.builtin ? '' : `<button class="btn btn-danger btn-sm" data-tier-delete="${t.code}">حذف</button>`}
       </div>
+      <p style="margin:0 12px 12px;font-size:13px">اعضا: ${fmt(t.members_count)} · کمیسیون پرداختی: ${fmt(t.report?.commission_paid || 0)} تومان · تخفیف داده‌شده: ${fmt(t.report?.discount_given || 0)} تومان${t.accepts_new ? '' : ' · <b>ثبت‌نام بسته</b>'}</p>
       <p style="margin:0 12px 12px;font-size:13px">${esc(t.summary)}<br><span style="color:var(--muted,#888)">${tierSummaryLine(t)}</span></p>
       <div class="toolbar" style="margin:0 12px 12px"><button class="btn btn-sm" data-paycfg="${t.code}">💳 درگاه‌های هزینه نمایندگی</button></div>
-      ${t.model === 'discount' && !t.permanent_discount_percent && !t.qty_discounts.length ? '<p style="margin:0 12px 12px;font-size:13px;color:var(--danger,#d33)">⚠️ هنوز هیچ تخفیفی (دائمی یا پلکانی) برای این سطح تنظیم نشده؛ تا آن موقع خریدها بدون تخفیف ثبت می‌شوند.</p>' : ''}
-      ${t.model === 'discount' ? `
+      ${t.cap_discount && !t.permanent_discount_percent && !t.qty_discounts.length ? '<p style="margin:0 12px 12px;font-size:13px;color:var(--danger,#d33)">⚠️ هنوز هیچ تخفیفی (دائمی یا پلکانی) برای این سطح تنظیم نشده؛ تا آن موقع خریدها بدون تخفیف ثبت می‌شوند.</p>' : ''}
+      ${t.cap_discount ? `
         <div style="margin:0 12px 12px">
           <div class="toolbar"><strong style="font-size:13px">پلکان تخفیف خرید یک‌جا</strong>
             <button class="btn btn-sm" data-qty-add="${t.code}">+ پله</button></div>
@@ -6856,18 +7063,38 @@ async function renderResellerTiers() {
           <tbody>${t.qty_discounts.map(q => `<tr><td class="mono">${fmt(q.min_qty)}</td><td class="mono">${fmt(q.discount_percent)}٪</td>
             <td><button class="btn btn-danger btn-sm" data-qty-del="${q.id}">حذف</button></td></tr>`).join('') || '<tr><td colspan="3" class="empty-state">پله‌ای ثبت نشده</td></tr>'}</tbody></table></div>
           <div class="toolbar" style="margin-top:8px"><strong style="font-size:13px">اعضا (${fmt(t.members_count)})</strong>
-            <button class="btn btn-sm" data-member-add="${t.code}">+ عضو</button></div>
+            ${t.supply_mode ? '' : `<button class="btn btn-sm" data-member-add="${t.code}">+ عضو</button>`}</div>
           <div class="table-wrap"><table><thead><tr><th>نام</th><th>آیدی</th><th>تخفیف</th><th></th></tr></thead>
           <tbody>${(members[t.code] || []).map(m => `<tr><td>${esc(m.first_name || '')} ${m.username ? '@' + esc(m.username) : ''}</td>
             <td class="mono">${m.telegram_id}</td>
             <td class="mono">${m.reseller_discount_percent ? fmt(m.reseller_discount_percent) + '٪' : '—'}</td>
-            <td><button class="btn btn-danger btn-sm" data-member-del="${t.code}:${m.telegram_id}">حذف عضویت</button></td></tr>`).join('') || '<tr><td colspan="4" class="empty-state">عضوی ندارد</td></tr>'}</tbody></table></div>
+            <td>${t.supply_mode ? '' : `<button class="btn btn-danger btn-sm" data-member-del="${t.code}:${m.telegram_id}">حذف عضویت</button>`}</td></tr>`).join('') || '<tr><td colspan="4" class="empty-state">عضوی ندارد</td></tr>'}</tbody></table></div>
         </div>` : ''}
     </div>`).join('');
-  setContent(requestsHtml + tierCards);
+  setContent(requestsHtml + '<div class="toolbar"><button class="btn btn-primary" id="tier-new">+ سطح جدید</button></div>' + tierCards);
   const reload = () => renderResellerTiers();
+  const createTier = (clone_from) => openModal(clone_from ? 'کپی سطح' : 'سطح جدید', `
+    <div class="form-grid">
+      <input class="input" id="tier-new-title" placeholder="عنوان سطح">
+      <button class="btn btn-primary" id="tier-new-save">ساخت</button>
+    </div>`, (m, close) => {
+    $('#tier-new-save', m).addEventListener('click', async () => {
+      try {
+        await apiPost('/reseller-tiers', { title: $('#tier-new-title', m).value.trim(), clone_from });
+        toast('سطح به‌صورت غیرفعال ساخته شد؛ تنظیم و فعالش کنید.'); close(); reload();
+      } catch (e) { handleErr(e); }
+    });
+  });
+  $('#tier-new', content()).addEventListener('click', () => createTier(null));
+  $$('[data-tier-clone]', content()).forEach(b => b.addEventListener('click', () => createTier(b.dataset.tierClone)));
+  $$('[data-tier-delete]', content()).forEach(b => b.addEventListener('click', async () => {
+    if (!confirm('این سطح حذف شود؟')) return;
+    try { await apiDelete(`/reseller-tiers/${b.dataset.tierDelete}`); toast('حذف شد.'); reload(); } catch (e) { handleErr(e); }
+  }));
   $$('[data-tier-edit]', content()).forEach(b => b.addEventListener('click', () => openTierEditor(tiers.find(t => t.code === b.dataset.tierEdit), reload)));
   $$('[data-tier-toggle]', content()).forEach(b => b.addEventListener('click', async () => {
+    const tier = tiers.find(t => t.code === b.dataset.tierToggle);
+    if (tier.is_enabled && tier.members_count && tier.cap_discount && !confirm(`با غیرفعال شدن، تخفیف ${fmt(tier.members_count)} عضو فعلی این سطح هم متوقف می‌شود. ادامه می‌دهید؟`)) return;
     try { await apiPost(`/reseller-tiers/${b.dataset.tierToggle}/toggle`); reload(); } catch (e) { handleErr(e); }
   }));
   $$('[data-quote-tier]', content()).forEach(b => b.addEventListener('click', () => {
@@ -6899,13 +7126,13 @@ async function renderResellerTiers() {
   }));
   $$('[data-member-add]', content()).forEach(b => b.addEventListener('click', () => {
     const code = b.dataset.memberAdd;
-    const isSilver = code === 'silver';
-    openModal(isSilver ? 'افزودن نماینده نقره‌ای' : 'افزودن عضو به سطح', `
+    const isSilver = !!tiers.find(t => t.code === code)?.personal_discount;
+    openModal(isSilver ? 'افزودن نماینده' : 'افزودن عضو به سطح', `
     <div class="form-grid">
       <div style="opacity:.72;font-size:12.5px">آیدی عددی تلگرام کاربر را وارد کنید.</div>
       <input class="input" id="member-tgid" type="number" min="1" placeholder="آیدی عددی تلگرام کاربر">
       ${isSilver ? `<label class="field"><span>درصد تخفیف اختصاصی این نماینده</span><input class="input" id="member-discount" type="number" min="1" max="100" placeholder="مثلاً 15"></label><div style="opacity:.65;font-size:12px">این درصد فقط برای همین نماینده است؛ پلکان خرید عمده می‌تواند تخفیف را بیشتر کند.</div>` : ''}
-      <button class="btn btn-primary" id="member-save">${isSilver ? 'ثبت نماینده نقره‌ای' : 'افزودن'}</button>
+      <button class="btn btn-primary" id="member-save">${isSilver ? 'ثبت نماینده' : 'افزودن'}</button>
     </div>`, (m, close) => {
     $('#member-save', m).addEventListener('click', async () => {
       const telegram_id = Number($('#member-tgid', m).value);
@@ -6916,7 +7143,7 @@ async function renderResellerTiers() {
       }
       try {
         await apiPost(`/reseller-tiers/${code}/members`, payload);
-        toast(isSilver ? `نماینده نقره‌ای با تخفیف ${payload.discount_percent}٪ ثبت شد.` : 'عضو اضافه شد.'); close(); reload();
+        toast(isSilver ? `نماینده با تخفیف ${payload.discount_percent}٪ ثبت شد.` : 'عضو اضافه شد.'); close(); reload();
       } catch (e) { handleErr(e); }
     });
   });
@@ -9343,7 +9570,7 @@ async function renderResellersCreditTab() {
 
   for (const r of resellers) {
     r.reseller_supply_model = r.reseller_supply_model || 'volume_credit';
-    if (r.reseller_supply_model === 'fixed_product') {
+    if (r.reseller_supply_model !== 'volume_credit') {
       try {
         const m = await apiGet(`/resellers/${r.telegram_id}/manage`);
         const primary = (m.inventory || []).find(x => Number(x.product_id) === Number(m.supply.product_id));
@@ -9408,7 +9635,7 @@ async function renderResellersCreditTab() {
         <thead><tr><th>کاربر</th><th>مدل تامین</th><th>موجودی</th><th>فروش</th><th>پنل</th><th>وضعیت</th><th>عملیات</th></tr></thead>
         <tbody>${resellers.map(r => `<tr>
           <td>${r.username ? `<div>@${esc(r.username)}</div>` : ''}<div class="mono" style="${r.username ? 'opacity:.6;font-size:12px' : ''}">${r.telegram_id}</div></td>
-          <td>${r.reseller_supply_model === 'fixed_product' ? '<span class="badge badge-pending">محصول آماده</span>' : '<span class="badge">اعتبار حجمی</span>'}</td>
+          <td>${r.reseller_supply_model === 'fixed_product' ? '<span class="badge badge-pending">محصول آماده</span>' : `<span class="badge">${resellerSupplyLabel(r.reseller_supply_model)}</span>`}</td>
           <td>${r.reseller_supply_model === 'fixed_product' ? `<span class="mono">${fmt(r.fixed_product_qty || 0)} عدد</span><div style="opacity:.6;font-size:11px">${esc(r.fixed_product_name || 'محصول مشخص نشده')}</div>` : `<span class="mono">${fmt(r.reseller_credit_gb)} گیگ</span>`}</td>
           <td class="mono">${fmt(r.sold_volume_gb)} گیگ<div style="opacity:.6;font-size:11.5px">${fmt(r.sold_configs)} کانفیگ</div></td>
           <td>${r.reseller_panel_id ? `<span class="mono">#${r.reseller_panel_id}</span>` : '<span style="opacity:.5">پیش‌فرض</span>'}</td>
@@ -9660,7 +9887,7 @@ async function openResellerManageModal(tgId) {
         <div><b>کاربر:</b> ${esc(u.username ? '@'+u.username : (u.first_name || '—'))} <span class="mono">${tgId}</span></div>
         <input class="input" id="l2-owner-name" value="${esc(u.first_name || '')}" placeholder="نام نماینده">
         <label>مدل تامین</label>
-        <select class="input" id="l2-model"><option value="volume_credit" ${supply.model==='volume_credit'?'selected':''}>اعتبار حجمی</option><option value="fixed_product" ${supply.model==='fixed_product'?'selected':''}>محصول آماده</option></select>
+        <select class="input" id="l2-model"><option value="volume_credit" ${supply.model==='volume_credit'?'selected':''}>اعتبار حجمی</option><option value="fixed_product" ${supply.model==='fixed_product'?'selected':''}>محصول آماده</option><option value="hybrid" ${supply.model==='hybrid'?'selected':''}>حجم + محصول</option></select>
         <div id="l2-fixed-wrap"><label>محصولات اختصاص‌یافته</label><div class="form-grid" id="l2-products">${products.map(p=>{ const inv=inventory.find(x=>Number(x.product_id)===Number(p.id)); const checked=!!inv && Number(inv.qty_remaining||0)>0; const qty=checked?Number(inv.qty_remaining):1; return `<label class="admin-list-row" style="cursor:pointer"><span style="display:flex;gap:8px;align-items:center"><input type="checkbox" class="l2-product-check" data-product-id="${p.id}" ${checked?'checked':''}><b>${esc(p.name)}</b></span><input class="input l2-product-qty" data-product-id="${p.id}" type="number" min="0" value="${qty}" style="max-width:110px" onclick="event.stopPropagation()"></label>`; }).join('') || '<div class="hint-text">محصولی موجود نیست.</div>'}</div></div>
         <div><label>پنل نمایندگی</label><select class="input" id="l2-panel"><option value="">پیش‌فرض خودکار</option></select></div>
         <label style="display:flex;gap:8px;align-items:center"><input type="checkbox" id="l2-enabled" ${u.is_reseller?'checked':''}> نمایندگی فعال باشد</label>
@@ -9673,8 +9900,8 @@ async function openResellerManageModal(tgId) {
       </div>`, async (body, close) => {
       const panels=await apiGet('/reseller-panels-lite').catch(()=>[]);
       $('#l2-panel',body).insertAdjacentHTML('beforeend',panels.map(x=>`<option value="${x.id}" ${Number(x.id)===Number(u.reseller_panel_id)?'selected':''}>${esc(x.name)}</option>`).join(''));
-      const sync=()=>$('#l2-fixed-wrap',body).style.display=$('#l2-model',body).value==='fixed_product'?'':'none'; sync(); $('#l2-model',body).onchange=sync;
-      $('#l2-save',body).onclick=async()=>{ try { const model=$('#l2-model',body).value; const selected=$$('.l2-product-check',body).filter(x=>x.checked).map(ch=>({product_id:Number(ch.dataset.productId),qty:Number($$(`.l2-product-qty[data-product-id="${ch.dataset.productId}"]`,body)[0]?.value||0)})).filter(x=>x.qty>0); if(model==='fixed_product'&&!selected.length){toast('حداقل یک محصول را انتخاب کنید.',true);return;} await api(`/resellers/${tgId}`,{method:"PATCH",body:{owner_name:$('#l2-owner-name',body).value.trim()||null,enabled:$('#l2-enabled',body).checked,supply_model:model,supply_products:model==='fixed_product'?selected:null,panel_server_id:$('#l2-panel',body).value?Number($('#l2-panel',body).value):null}}); toast('ذخیره شد.'); close(); renderResellers(); } catch(e){handleErr(e);} };
+      const sync=()=>$('#l2-fixed-wrap',body).style.display=$('#l2-model',body).value!=='volume_credit'?'':'none'; sync(); $('#l2-model',body).onchange=sync;
+      $('#l2-save',body).onclick=async()=>{ try { const model=$('#l2-model',body).value; const selected=$$('.l2-product-check',body).filter(x=>x.checked).map(ch=>({product_id:Number(ch.dataset.productId),qty:Number($$(`.l2-product-qty[data-product-id="${ch.dataset.productId}"]`,body)[0]?.value||0)})).filter(x=>x.qty>0); if(model==='fixed_product'&&!selected.length){toast('حداقل یک محصول را انتخاب کنید.',true);return;} await api(`/resellers/${tgId}`,{method:"PATCH",body:{owner_name:$('#l2-owner-name',body).value.trim()||null,enabled:$('#l2-enabled',body).checked,supply_model:model,supply_products:model!=='volume_credit'?selected:null,panel_server_id:$('#l2-panel',body).value?Number($('#l2-panel',body).value):null}}); toast('ذخیره شد.'); close(); renderResellers(); } catch(e){handleErr(e);} };
       $$('[data-l2-inv]',body).forEach(btn=>btn.onclick=async()=>{try{await apiPost(`/resellers/${tgId}/products/${btn.dataset.l2Inv}/inventory`,{delta:Number(btn.dataset.delta),reason:'تنظیم از پنل مدیریت'}); toast('موجودی به‌روزرسانی شد.'); close(); openResellerManageModal(tgId);}catch(e){handleErr(e);}});
       $('#l2-add',body).onclick=async()=>{try{const q=Number($('#l2-add-qty',body).value); if(!q||q<1)throw Error('تعداد نامعتبر است.'); await apiPost(`/resellers/${tgId}/products/${$('#l2-add-product',body).value}/inventory`,{delta:q,reason:'شارژ محصول از پنل مدیریت'}); toast('موجودی شارژ شد.'); close(); openResellerManageModal(tgId);}catch(e){handleErr(e);}};
       $('#l2-delete',body).onclick=async()=>{if(!confirm('حذف کامل این نماینده و موجودی‌هایش انجام شود؟'))return; try{await apiDelete(`/resellers/${tgId}`);toast('نمایندگی حذف شد.');close();renderResellers();}catch(e){handleErr(e);}};
@@ -9786,15 +10013,18 @@ async function renderResellersRequestsTab() {
     openResellerRequestModal(all.find(r => r.id === Number(b.dataset.req)))));
 }
 
-function openResellerRequestModal(req) {
+async function openResellerRequestModal(req) {
+  if (req.tier_code && !req.tier) {
+    try { req.tier = (await apiGet('/reseller-tiers')).find(t => t.code === req.tier_code); } catch (e) { handleErr(e); return; }
+  }
   const isOpen = RESELLER_REQ_OPEN.has(req.status);
   let actionsHtml = '';
   if (req.status === 'pending_review') {
     actionsHtml = `
       <div><b>هزینه‌ی نمایندگی (تومان)</b></div>
       <input class="input" id="rq-price" type="number" placeholder="مبلغ به تومان">
-      ${req.tier_code === 'bronze' ? `<div><b>درصد کمیسیون برنزی</b></div><input class="input" id="rq-percent" type="number" min="1" max="100" placeholder="درصد کمیسیون" value="${req.proposed_percent ?? ''}">` : ''}
-      ${req.tier_code === 'silver' ? `<div><b>درصد تخفیف نقره‌ای</b></div><input class="input" id="rq-discount" type="number" min="1" max="100" placeholder="مثلاً 15٪" value="${req.proposed_percent ?? ''}"><div style="opacity:.65;font-size:12px">این درصد برای همین نماینده ثبت می‌شود؛ پلکان خرید عمده می‌تواند تخفیف را بیشتر کند.</div>` : ''}
+      ${req.tier?.cap_commission ? `<div><b>درصد کمیسیون</b></div><input class="input" id="rq-percent" type="number" min="1" max="100" placeholder="درصد کمیسیون" value="${req.proposed_percent ?? ''}">` : ''}
+      ${req.tier?.personal_discount ? `<div><b>درصد تخفیف اختصاصی</b></div><input class="input" id="rq-discount" type="number" min="1" max="100" placeholder="مثلاً 15٪" value="${req.tier.cap_commission ? '' : req.proposed_percent ?? ''}"><div style="opacity:.65;font-size:12px">این درصد برای همین نماینده ثبت می‌شود؛ پلکان خرید عمده می‌تواند تخفیف را بیشتر کند.</div>` : ''}
       <div><b>روش‌های پرداخت مجاز</b></div>
       <div id="rq-methods" style="display:flex;flex-direction:column;gap:6px"></div>
       <div><b>پنل اختصاصی (اختیاری)</b></div>
@@ -9842,7 +10072,7 @@ function openResellerRequestModal(req) {
         try {
           const commission_percent = $('#rq-percent', body) ? Number($('#rq-percent', body).value) || null : null;
           const discount_percent = $('#rq-discount', body) ? Number($('#rq-discount', body).value) || null : null;
-          if (req.tier_code === 'silver' && (!discount_percent || discount_percent < 1 || discount_percent > 100)) { toast('درصد تخفیف نقره‌ای را بین ۱ تا ۱۰۰ وارد کنید.', true); return; }
+          if (req.tier?.personal_discount && (!discount_percent || discount_percent < 1 || discount_percent > 100)) { toast('درصد تخفیف را بین ۱ تا ۱۰۰ وارد کنید.', true); return; }
           const payment_methods = $$('.rq-method:checked', body).map(i => i.value);
           const hasMethodBoxes = $$('.rq-method', body).length > 0;
           if (hasMethodBoxes && !payment_methods.length) { toast('حداقل یک روش پرداخت انتخاب کنید.', true); return; }
@@ -11452,7 +11682,7 @@ function openPanelEditModal(server) {
       ${PANEL_SUB_BASE_URL_TYPES.includes(server.panel_type) ? `
         <input class="input" id="pe-suburl" placeholder="لینک Subscription" value="${esc(server.xui_sub_base_url || '')}" style="direction:ltr;text-align:left">
       ` : ''}
-      ${server.panel_type === 'wui' ? `<label style="display:flex;gap:8px;align-items:center;font-size:13px"><input type="checkbox" id="pe-wui-zip" ${server.wui_send_zip ? 'checked' : ''}> 📦 ارسال فایل ZIP (روشن = لینک‌ها همراه یک ZIP، خاموش = فقط لینک‌ها بدون فایل)</label>` : ''}
+      ${server.panel_type === 'wui' ? `<label style="display:flex;gap:8px;align-items:center;font-size:13px"><input type="checkbox" id="pe-wui-zip" ${server.wui_send_zip ? 'checked' : ''}> 📦 ارسال فایل ZIP (لینک و QR در هر دو حالت ارسال می‌شوند. با روشن کردن این گزینه، فایل ZIP هم ارسال می‌شود.)</label>` : ''}
       <button class="btn btn-primary" id="pe-save">ذخیره</button>
     </div>`, (body, close) => {
     $('#pe-save', body).addEventListener('click', async e => {
@@ -11552,7 +11782,7 @@ async function openPanelAdvancedModal(serverId) {
         ${chk('pa-buy', '🛒 خرید جدید روی این پنل (خاموش = فروش اشتراک جدید بسته می‌شود)', s.allow_buy)}
         ${chk('pa-renew', '🔄 تمدید سرویس‌های این پنل (خاموش = تمدید بسته می‌شود)', s.allow_renew)}
         ${chk('pa-single', '📋 دکمه «کانفیگ‌های تکی» برای سرویس‌های این پنل', s.allow_single_config)}
-        ${s.is_wui ? chk('pa-wui-zip', '📦 ارسال فایل ZIP (روشن = لینک‌ها همراه یک ZIP، خاموش = فقط لینک‌ها بدون فایل)', s.wui_send_zip) : ''}
+        ${s.is_wui ? chk('pa-wui-zip', '📦 ارسال فایل ZIP (لینک و QR در هر دو حالت ارسال می‌شوند. با روشن کردن این گزینه، فایل ZIP هم ارسال می‌شود.)', s.wui_send_zip) : ''}
         ${chk('pa-dsub', '🔗 لینک ساب اختصاصی برای این پنل', s.dsub_enabled, s.dsub_required ? 'disabled' : '')}
         <div style="font-size:11px;opacity:.65">${s.dsub_required ? 'این نوع پنل بدون ساب اختصاصی کار نمی‌کند؛ همیشه روشن است.' : 'با خاموش‌بودن، سرویس‌های تک‌پنلی این پنل لینک خود پنل را می‌گیرند و این پنل در محصول چندپنلی/نودی/ترکیبی و Pay As You Go قابل استفاده نیست.'}</div>
         ${chk('pa-onhold', '⏱ انقضا از اولین اتصال (On-hold)', s.start_on_first_use, s.onhold_supported ? '' : 'disabled')}
