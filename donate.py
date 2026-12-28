@@ -62,6 +62,7 @@ async def status(language='en', force=False):
     data = await load(force)
     lang = str(language).lower().replace('_','-').split('-')[0]
     labels = dict(zip(KEYS, TEXTS.get(lang, TEXTS['en'])))
+    labels['menu'] = labels['title']
     goal, raised = data.get('goal',0), data.get('raised',0)
     return dict(title=data.get('title',{}).get(lang) or labels['title'],
                 description=data.get('description',{}).get(lang) or labels['intro'],
