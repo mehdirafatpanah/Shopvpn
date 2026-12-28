@@ -96,6 +96,8 @@ from reseller_auto_provision import provision_auto_config, is_volume_credit_bot,
 from service_refund import quote_service_refund, refund_quote_text, grant_service_refund_credit, refund_result_text
 from service_alerts import send_service_alert_sync
 from direct_panel_provision import delivery_links, provision_direct, ProvisionError as DirectProvisionError
+import bulk_naming
+from db.bulk_ops import bulk_unit_state
 from stock_alerts import check_and_notify_low_stock
 import ai_support
 from db.tickets import PRIORITIES as TICKET_PRIORITIES, normalize_priority as ticket_priority, norm_search, search_tokens
@@ -1083,6 +1085,8 @@ async def get_current_admin(request: Request, response: Response):
                 "tier_title": tier["title"] if tier else ("طلایی" if supply["model"] == "fixed_product" else "VIP"),
                 "tier_icon": tier["icon"] if tier else ("🥇" if supply["model"] == "fixed_product" else "💎"),
                 "tier_model": tier["model"] if tier else supply["model"],
+                "panel_analytics": bool(tier["panel_analytics"]) if tier else supply["model"] != "fixed_product",
+                "panel_discounts": bool(tier["panel_discounts"]) if tier else supply["model"] != "fixed_product",
                 "revenue_toman": int(revenue_summary.get("revenue_toman", 0) or 0),
                 "paid_orders": int(revenue_summary.get("paid_orders", 0) or 0),
                 "configs_created": int(sales.get("configs", 0) or 0),
@@ -1944,11 +1948,21 @@ def api_app_config(admin=Depends(get_current_admin)):
             "source": "/api/reseller-tiers", "item_id_field": "id",
             "fields": [
                 {"key": "title", "label": "سطح", "type": "title"},
+                {"key": "code", "label": "کد سطح (برای کپی تنظیمات)", "type": "text"},
                 {"key": "model_label", "label": "مدل", "type": "badge"},
                 {"key": "members_count", "label": "اعضا", "type": "text"},
                 {"key": "is_enabled", "label": "فعال", "type": "toggle",
                  "toggle_endpoint": "/api/reseller-tiers/{id}/toggle"},
             ],
+            "create_form": {
+                "title": "ساخت سطح نمایندگی جدید",
+                "submit_url": "/api/reseller-tiers",
+                "method": "POST",
+                "fields": [
+                    {"key": "title", "label": "نام دلخواه سطح", "type": "text"},
+                    {"key": "clone_from", "label": "کپی تنظیمات از کد سطح (اختیاری؛ خالی = سطح جدید)", "type": "text", "nullable": True},
+                ],
+            },
             "edit_form": {
                 "title": "ویرایش سطح نمایندگی",
                 "submit_url": "/api/reseller-tiers/{id}",
@@ -1959,12 +1973,26 @@ def api_app_config(admin=Depends(get_current_admin)):
                     {"key": "summary", "label": "توضیح کوتاه (داخل لیست سطح‌ها)", "type": "text"},
                     {"key": "description", "label": "توضیح کامل (کارت جزئیات)", "type": "text"},
                     {"key": "sort_order", "label": "ترتیب نمایش", "type": "number"},
+                    {"key": "supply_mode", "label": "مدل تأمین (خالی = بدون تأمین)", "type": "select", "options": [
+                        ["", "بدون تأمین (کمیسیون/تخفیف)"], ["fixed_product", "خرید عمده محصول"],
+                        ["volume_credit", "اعتبار حجمی"], ["hybrid", "ترکیبی: حجم و محصول"],
+                    ]},
+                    {"key": "cap_commission", "label": "فعال بودن کمیسیون", "type": "bool"},
+                    {"key": "cap_discount", "label": "فعال بودن تخفیف خرید", "type": "bool"},
+                    {"key": "personal_discount", "label": "تخفیف اختصاصی قابل تنظیم برای نماینده", "type": "bool"},
+                    {"key": "panel_analytics", "label": "آمار پیشرفته نمایندگی", "type": "bool"},
+                    {"key": "panel_discounts", "label": "امکانات تخفیف در پنل نماینده", "type": "bool"},
+                    {"key": "accepts_new", "label": "پذیرش درخواست جدید", "type": "bool"},
                     {"key": "commission_min", "label": "حداقل درصد کمیسیون (خالی=بدون محدودیت)", "type": "number", "nullable": True},
                     {"key": "commission_max", "label": "حداکثر درصد کمیسیون (خالی=بدون محدودیت)", "type": "number", "nullable": True},
                     {"key": "permanent_discount_percent", "label": "تخفیف دائمی٪ (سطح تخفیفی)", "type": "number", "nullable": True},
                     {"key": "min_qty", "label": "حداقل تعداد خرید (خرید عمده محصول)", "type": "number", "nullable": True},
                     {"key": "min_volume_gb", "label": "حداقل حجم خرید به گیگ (اعتبار حجمی)", "type": "number", "nullable": True},
                     {"key": "credit_limit_toman", "label": "سقف اعتبار پس‌پرداخت به تومان (۰=بدون اعتبار)", "type": "number"},
+                    {"key": "membership_fee_toman", "label": "هزینه عضویت/تمدید (تومان)", "type": "number"},
+                    {"key": "duration_days", "label": "مدت عضویت به روز (۰=دائمی)", "type": "number", "nullable": True},
+                    {"key": "allowed_product_ids", "label": "شناسه محصولات مجاز (با کاما جدا کنید؛ خالی=همه)", "type": "text", "nullable": True},
+                    {"key": "default_panel_id", "label": "شناسه پنل پیش‌فرض (اختیاری)", "type": "number", "nullable": True},
                     {"key": "has_miniapp", "label": "مینی‌اپ اختصاصی", "type": "bool"},
                     {"key": "has_web_panel", "label": "پنل وب", "type": "bool"},
                     {"key": "has_dedicated_bot", "label": "بات مستقل", "type": "bool"},
@@ -4735,10 +4763,9 @@ async def api_admin_custom_config_dsub_regen(custom_config_id: int, admin=Depend
 
 # ------------------------------------------------------------- bulk operations --
 BULK_MAX_QUANTITY = 500
-BULK_BATCH_SIZE = 10
 BULK_ACTION_CONCURRENCY = 3
 BULK_LIST_LIMIT = 100
-BULK_ACTIONS = ("enable", "disable", "extend", "delete", "regen")
+BULK_ACTIONS = ("enable", "disable", "extend", "reduce", "delete", "regen", "prune")
 _bulk_running: set = set()
 _bulk_actions: dict = {}
 
@@ -4747,6 +4774,8 @@ class BulkProvisionBody(BaseModel):
     product_id: int
     quantity: int
     user_id: Optional[int] = None
+    name_template: str = ""
+    name_start: int = 1
 
 
 class BulkActionBody(BaseModel):
@@ -4787,9 +4816,10 @@ def _bulk_public_batch(batch, counts: Optional[dict] = None) -> dict:
     return {
         "id": batch["id"], "product_id": batch["product_id"], "product_name": batch["product_name"],
         "owner_id": batch["owner_id"], "label": batch["label"] or "", "total": batch["total"],
-        "done": batch["done"], "status": batch["status"], "error": batch["error"],
+        "done": min(batch["done"], batch["total"]), "status": batch["status"], "error": batch["error"],
         "created_at": batch["created_at"], "finished_at": batch["finished_at"],
         "admin": batch["admin_username"], "items": counts.get("n", batch["done"]),
+        "name_template": batch["name_template"], "name_start": batch["name_start"],
         "enabled_count": counts.get("active", 0), "gone_count": counts.get("gone", 0),
     }
 
@@ -4807,15 +4837,21 @@ def _bulk_row_link(tdb, row) -> str:
 def _bulk_batch_detail(tdb, batch) -> dict:
     out = _bulk_public_batch(batch)
     items, links, usernames = [], [], []
-    for r in tdb.bulk_batch_items(batch["id"]):
-        gone = bool(r["custom_config_id"]) and not r["cc_id"]
-        name = (r["display_name"] or r["cc_username"] or r["item_username"] or "") if not gone else (r["item_username"] or "")
+    for r in tdb.bulk_batch_units(batch["id"]):
+        state = bulk_unit_state(r)
+        gone = state == "gone"
+        node = not r["custom_config_id"]
+        name = r["item_username"] or ""
+        if not gone and not node:
+            name = r["display_name"] or r["cc_username"] or name
         link = "" if gone else _bulk_row_link(tdb, r)
         items.append({
-            "item_id": r["item_id"], "username": name, "link": link, "gone": gone,
-            "manageable": bool(r["cc_id"]),
-            "enabled": None if not r["cc_id"] else (r["enabled"] if r["enabled"] is not None else 1) == 1,
-            "expires_at": r["expires_at"], "volume_gb": r["volume_gb"], "duration_days": r["duration_days"],
+            "item_id": r["item_id"], "username": name, "link": link, "gone": gone, "node": node,
+            "manageable": bool(r["cc_id"]) or (bool(r["ns_id"]) and not gone),
+            "enabled": None if state in ("gone", "unknown") else state == "on",
+            "expires_at": r["ns_expires_at"] if node else r["expires_at"],
+            "volume_gb": r["ns_volume_gb"] if node else r["volume_gb"],
+            "duration_days": r["ns_duration_days"] if node else r["duration_days"],
         })
         if link:
             links.append(link)
@@ -4826,7 +4862,7 @@ def _bulk_batch_detail(tdb, batch) -> dict:
     return out
 
 
-async def _bulk_run_job(tdb, slug: str, batch_id: int, product, owner_id: int, total: int, admin: dict, remaining: Optional[int] = None):
+async def _bulk_run_job(tdb, slug: str, batch_id: int, product, owner_id: int, total: int, admin: dict):
     import dedicated_sub
     from direct_panel_provision import provision_direct, ProvisionError as _ProvErr
     key = (slug, batch_id)
@@ -4834,37 +4870,41 @@ async def _bulk_run_job(tdb, slug: str, batch_id: int, product, owner_id: int, t
     error = None
     try:
         await asyncio.to_thread(tdb.bulk_batch_update, batch_id, status="running", error=None, finished_at=None)
-        remaining = total if remaining is None else remaining
-        while remaining > 0:
-            size = min(BULK_BATCH_SIZE, remaining)
+        batch = await asyncio.to_thread(tdb.bulk_batch_get, batch_id)
+        done = int(batch["done"])
+        template, start = batch["name_template"], int(batch["name_start"] or 1)
+        while done < total:
+            bulk_naming.forced_username.set(bulk_naming.render(
+                template, n=start + done, gb=product["auto_provision_volume_gb"],
+                days=product["duration_days"], user=owner_id, batch=batch_id) if template else "")
             try:
-                built = await provision_direct(tdb, product, size, user_id=owner_id, order_id=None)
+                built = await provision_direct(tdb, product, 1, user_id=owner_id, order_id=None)
             except (_ProvErr, DirectProvisionError) as e:
                 error = str(e)
                 break
             except Exception as e:
-                logger.exception("bulk provision batch failed (product=%s)", product["id"])
+                logger.exception("bulk provision failed (product=%s)", product["id"])
                 error = f"خطای غیرمنتظره: {e}"
                 break
-            rows = []
-            for item in built:
-                cc_id = item.get("custom_config_id")
-                try:
-                    if cc_id:
-                        link = dedicated_sub.display_link(tdb, cc_id, item["subscription_url"])
-                    else:
-                        link = dedicated_sub.dedicated_link_for_upstream(tdb, item["subscription_url"])
-                except Exception:
-                    link = item.get("subscription_url")
-                rows.append({"custom_config_id": cc_id, "ssh_account_id": item.get("account_id"),
-                             "username": item.get("username") or "",
-                             "link": link or item.get("subscription_url") or ""})
-            await asyncio.to_thread(tdb.bulk_batch_add_items, batch_id, rows)
-            remaining -= size
+            # یک واحد ممکن است چند حساب نود برگرداند؛ همه زیر یک لینک و یک ردیف ثبت می‌شوند.
+            item = built[0]
+            cc_id = item.get("custom_config_id")
+            try:
+                if cc_id:
+                    link = dedicated_sub.display_link(tdb, cc_id, item["subscription_url"])
+                else:
+                    link = dedicated_sub.dedicated_link_for_upstream(tdb, item["subscription_url"])
+            except Exception:
+                link = item.get("subscription_url")
+            await asyncio.to_thread(tdb.bulk_batch_add_items, batch_id, [{
+                "custom_config_id": cc_id, "ssh_account_id": item.get("account_id"),
+                "username": item.get("username") or "", "link": link or item.get("subscription_url") or ""}])
+            done += 1
     except Exception as e:
         logger.exception("bulk provision job crashed (batch=%s)", batch_id)
         error = error or f"خطای غیرمنتظره: {e}"
     finally:
+        bulk_naming.forced_username.set("")
         _bulk_running.discard(key)
         try:
             batch = await asyncio.to_thread(tdb.bulk_batch_get, batch_id)
@@ -4915,9 +4955,21 @@ async def api_bulk_provision(body: BulkProvisionBody, admin=Depends(require_perm
     if any(k[0] == tenant.slug for k in _bulk_running):
         raise HTTPException(409, tr("یک عملیات گروهی هنوز در حال اجراست؛ تا پایانش صبر کن."))
     owner_id = int(body.user_id) if body.user_id else _tenant_owner_chat_id()
-    batch_id = await asyncio.to_thread(
-        tdb.bulk_batch_create, admin["username"], product["id"], product["name"], owner_id, body.quantity)
-    _bulk_running.add((tenant.slug, batch_id))
+    start = max(0, min(int(body.name_start), 10**9))
+    try:
+        template = bulk_naming.validate(body.name_template, body.quantity, start)
+    except ValueError as e:
+        raise HTTPException(400, tr(str(e)))
+    if any(k[0] == tenant.slug for k in _bulk_running):
+        raise HTTPException(409, tr("یک عملیات گروهی هنوز در حال اجراست؛ تا پایانش صبر کن."))
+    _bulk_running.add((tenant.slug, 0))
+    try:
+        batch_id = await asyncio.to_thread(
+            tdb.bulk_batch_create, admin["username"], product["id"], product["name"], owner_id,
+            body.quantity, template, start)
+        _bulk_running.add((tenant.slug, batch_id))
+    finally:
+        _bulk_running.discard((tenant.slug, 0))
     asyncio.create_task(_bulk_run_job(tdb, tenant.slug, batch_id, product, owner_id, body.quantity, admin))
     batch = await asyncio.to_thread(tdb.bulk_batch_get, batch_id)
     out = _bulk_public_batch(batch)
@@ -4961,8 +5013,7 @@ async def api_bulk_job_resume(job_id: int, admin=Depends(require_permission("cat
         raise HTTPException(409, tr("یک عملیات گروهی هنوز در حال اجراست؛ تا پایانش صبر کن."))
     product = await asyncio.to_thread(_bulk_direct_product_or_400, tdb, batch["product_id"])
     _bulk_running.add((tenant.slug, job_id))
-    asyncio.create_task(_bulk_run_job(tdb, tenant.slug, job_id, product, batch["owner_id"], batch["total"],
-                                      admin, remaining=remaining))
+    asyncio.create_task(_bulk_run_job(tdb, tenant.slug, job_id, product, batch["owner_id"], batch["total"], admin))
     fresh = await asyncio.to_thread(tdb.bulk_batch_get, job_id)
     return _bulk_public_batch(fresh)
 
@@ -4989,7 +5040,26 @@ async def api_bulk_job_delete_record(job_id: int, admin=Depends(require_permissi
     return {"ok": True}
 
 
+def _bulk_node_accounts(tdb, **match) -> list:
+    (key, value), = match.items()
+    return [a for a in tdb.list_ssh_accounts()
+            if a.get(key) == value and a.get("status") != "deleted"]
+
+
+async def _bulk_nodes_action(tdb, accounts: list, action: str):
+    import ssh_service
+    for account in accounts:
+        try:
+            await ssh_service.account_action(tdb, account["account_id"], action)
+        except ssh_service.SSHServiceError as e:
+            raise HTTPException(502, str(e))
+
+
 async def _bulk_set_enabled(tdb, row, enabled: bool, admin: dict):
+    action = "enable" if enabled else "disable"
+    if not row["cc_id"]:
+        await _bulk_nodes_action(tdb, _bulk_node_accounts(tdb, node_subscription_id=row["ns_id"]), action)
+        return
     current = (row["enabled"] if row["enabled"] is not None else 1) == 1
     if current == enabled:
         return
@@ -5000,9 +5070,59 @@ async def _bulk_set_enabled(tdb, row, enabled: bool, admin: dict):
         await get_provider(server).set_enabled(row["cc_username"], enabled)
     except PanelError as e:
         raise HTTPException(502, str(e))
+    from multi_target import set_linked_panel_users_enabled
+    if not await set_linked_panel_users_enabled(tdb, row["cc_id"], enabled):
+        raise HTTPException(502, tr("پنل اصلی تغییر کرد ولی حداقل یکی از پنل‌های دیگر ناموفق بود."))
+    await _bulk_nodes_action(tdb, _bulk_node_accounts(tdb, custom_config_id=row["cc_id"]), action)
     await asyncio.to_thread(tdb.set_custom_config_enabled, row["cc_id"], row["user_id"], enabled)
     await asyncio.to_thread(tdb.add_custom_config_history, row["cc_id"], "toggle",
                             f"{'فعال شد' if enabled else 'غیرفعال شد'} (عملیات گروهی - پنل وب - {admin['username']})")
+
+
+async def _bulk_extend(tdb, row, volume_gb: float, days: int, admin: dict):
+    pool = (tdb.quota_pool_for_custom_config(row["cc_id"]) if row["cc_id"]
+            else tdb.get_quota_pool(row["ns_pool_id"]) if row["ns_pool_id"] else None)
+    if not pool:
+        if not row["cc_id"]:
+            raise HTTPException(409, tr("سهمیه‌ی این سرویس نودی پیدا نشد."))
+        await _admin_adjust_custom_config(
+            row["cc_id"], AdminSvcAdjustBody(volume_gb=volume_gb, days=days), admin, +1)
+        return
+    if volume_gb and int(pool.get("limit_bytes") or 0) <= 0:
+        raise HTTPException(400, tr("حجم این سرویس نامحدود است."))
+    if days and not pool.get("expires_at") and not tdb.quota_pool_first_use_pending(pool):
+        raise HTTPException(400, tr("مدت این سرویس نامحدود است."))
+    import renewal_engine
+    mode = "full" if volume_gb and days else ("volume" if volume_gb else "time")
+    if row["cc_id"]:
+        server = await asyncio.to_thread(_admin_cfg_server_or_409,
+                                         {"panel_server_id": row["panel_server_id"]})
+        try:
+            await renewal_engine.renew_pooled_service(
+                tdb, get_provider(server), row["cc_username"], pool, mode, volume_gb, days)
+        except PanelError as e:
+            raise HTTPException(502, str(e))
+        await asyncio.to_thread(tdb.apply_custom_config_renewal, row["cc_id"], volume_gb, days)
+        return
+    from quota_reconciler import QuotaReconciler
+    new_limit = renewal_engine._renew_quota_pool(tdb, pool, mode, volume_gb, days)
+    fresh = tdb.get_quota_pool(pool["id"])
+    with tdb._get_conn() as conn:
+        conn.execute("UPDATE node_subscriptions SET volume_gb=?, expires_at=? WHERE id=?",
+                     (new_limit, fresh["expires_at"], row["ns_id"]))
+    reconciler = QuotaReconciler(tdb)
+    await reconciler.push_pool_expiry(pool["id"])
+    await reconciler.reconcile_pool(fresh)
+
+
+async def _bulk_delete(tdb, batch_id: int, row, admin: dict):
+    if row["cc_id"]:
+        await api_admin_custom_config_delete(row["cc_id"], admin)
+    else:
+        await _bulk_nodes_action(tdb, _bulk_node_accounts(tdb, node_subscription_id=row["ns_id"]), "delete")
+        await asyncio.to_thread(tdb.close_node_subscription, row["ns_id"], row["ns_user_id"])
+    for item_id in row["item_ids"]:
+        await asyncio.to_thread(tdb.bulk_batch_remove_item, batch_id, item_id)
 
 
 async def _bulk_run_action(tdb, slug: str, batch_id: int, body: BulkActionBody, rows: list, admin: dict):
@@ -5014,23 +5134,26 @@ async def _bulk_run_action(tdb, slug: str, batch_id: int, body: BulkActionBody, 
         name = row["display_name"] or row["cc_username"] or row["item_username"]
         async with sem:
             try:
-                if body.action == "enable":
-                    await _bulk_set_enabled(tdb, row, True, admin)
-                elif body.action == "disable":
-                    await _bulk_set_enabled(tdb, row, False, admin)
+                if body.action in ("enable", "disable"):
+                    await _bulk_set_enabled(tdb, row, body.action == "enable", admin)
                 elif body.action == "extend":
+                    await _bulk_extend(tdb, row, float(body.volume_gb or 0), int(body.days or 0), admin)
+                elif body.action == "reduce":
+                    if not row["cc_id"]:
+                        raise HTTPException(409, tr("کاهش برای سرویس نودی پشتیبانی نمی‌شود."))
                     await _admin_adjust_custom_config(
-                        row["cc_id"], AdminSvcAdjustBody(volume_gb=body.volume_gb, days=body.days), admin, +1)
+                        row["cc_id"], AdminSvcAdjustBody(volume_gb=body.volume_gb, days=body.days), admin, -1)
                 elif body.action == "regen":
+                    if not row["cc_id"]:
+                        raise HTTPException(409, tr("تازه‌سازی لینک برای سرویس نودی پشتیبانی نمی‌شود."))
                     await api_admin_custom_config_dsub_regen(row["cc_id"], admin)
                 elif body.action == "delete":
-                    await api_admin_custom_config_delete(row["cc_id"], admin)
-                    await asyncio.to_thread(tdb.bulk_batch_remove_item, batch_id, row["item_id"])
+                    await _bulk_delete(tdb, batch_id, row, admin)
                 state["ok"] += 1
             except HTTPException as e:
                 state["failed"].append(f"{name}: {e.detail}")
             except Exception as e:
-                logger.exception("bulk action %s failed (cc=%s)", body.action, row["cc_id"])
+                logger.exception("bulk action %s failed (item=%s)", body.action, row["item_id"])
                 state["failed"].append(f"{name}: {e}")
             finally:
                 state["done"] += 1
@@ -5049,6 +5172,36 @@ async def _bulk_run_action(tdb, slug: str, batch_id: int, body: BulkActionBody, 
             logger.exception("bulk action: log_admin_action failed")
 
 
+@app.get("/api/bulk/jobs/{job_id}/usage")
+async def api_bulk_job_usage(job_id: int, admin=Depends(require_permission("catalog"))):
+    tenant = _current_tenant.get()
+    tdb = tenant.db
+    await asyncio.to_thread(_bulk_batch_or_404, tdb, tenant.slug, job_id)
+    sem = asyncio.Semaphore(5)
+    out = {}
+
+    async def one(row):
+        async with sem:
+            try:
+                pool = (tdb.quota_pool_for_custom_config(row["cc_id"]) if row["cc_id"]
+                        else {"id": row["ns_pool_id"]} if row["ns_pool_id"] else None)
+                if pool:
+                    usage = tdb.get_quota_usage(pool["id"])
+                    used, limit = usage["used_bytes"], usage["limit_bytes"]
+                else:
+                    server = tdb.get_panel_server(row["panel_server_id"])
+                    usage = await asyncio.wait_for(
+                        get_provider(server).get_user_usage(row["cc_username"]), timeout=15)
+                    used, limit = usage.get("used_bytes"), usage.get("data_limit_bytes")
+                out[row["item_id"]] = {"used_gb": _fmt_gb_bytes(used), "limit_gb": _fmt_gb_bytes(limit)}
+            except Exception:
+                logger.warning("bulk usage read failed (item=%s)", row["item_id"], exc_info=True)
+
+    rows = await asyncio.to_thread(tdb.bulk_batch_units, job_id)
+    await asyncio.gather(*(one(r) for r in rows if bulk_unit_state(r) in ("on", "off")))
+    return out
+
+
 @app.post("/api/bulk/jobs/{job_id}/action")
 async def api_bulk_job_action(job_id: int, body: BulkActionBody,
                               admin=Depends(require_permission("catalog")),
@@ -5063,7 +5216,7 @@ async def api_bulk_job_action(job_id: int, body: BulkActionBody,
         raise HTTPException(409, tr("ساخت این دسته هنوز تمام نشده است."))
     if _bulk_actions.get(key, {}).get("state") == "running":
         raise HTTPException(409, tr("یک عملیات روی این دسته در حال اجراست."))
-    if body.action == "extend":
+    if body.action in ("extend", "reduce"):
         vol, days = float(body.volume_gb or 0), int(body.days or 0)
         if vol < 0 or days < 0 or (vol == 0 and days == 0):
             raise HTTPException(400, tr("حجم یا روز را به‌صورت عدد مثبت وارد کنید."))
@@ -5074,8 +5227,16 @@ async def api_bulk_job_action(job_id: int, body: BulkActionBody,
         if not dedicated_sub.is_enabled(db):
             raise HTTPException(409, tr("ساب اختصاصی روشن نیست."))
     wanted = set(body.item_ids) if body.item_ids else None
-    all_rows = await asyncio.to_thread(tdb.bulk_batch_items, job_id)
-    rows = [r for r in all_rows if r["cc_id"] and (wanted is None or r["item_id"] in wanted)]
+    all_rows = await asyncio.to_thread(tdb.bulk_batch_units, job_id)
+    if body.action == "prune":
+        stale = [r for r in all_rows if bulk_unit_state(r) == "gone"]
+        for row in stale:
+            for item_id in row["item_ids"]:
+                await asyncio.to_thread(tdb.bulk_batch_remove_item, job_id, item_id)
+        return {"state": "finished", "action": "prune", "total": len(stale), "done": len(stale),
+                "ok": len(stale), "failed": [], "skipped": 0}
+    rows = [r for r in all_rows if bulk_unit_state(r) in ("on", "off")
+            and (wanted is None or r["item_id"] in wanted)]
     if not rows:
         raise HTTPException(400, tr("سرویس قابل مدیریتی در این انتخاب وجود ندارد."))
     _bulk_actions[key] = {"state": "running", "action": body.action, "total": len(rows), "done": 0, "ok": 0,
@@ -5130,13 +5291,13 @@ async def api_reseller_dashboard_chart(admin=Depends(get_current_admin)):
     advanced = await asyncio.to_thread(db.get_advanced_stats)
     supply = await asyncio.to_thread(main_db.get_reseller_supply, owner_id)
     balance = {"model": supply["model"]}
-    if supply["model"] == "fixed_product":
+    if supply["model"] in ("fixed_product", "hybrid"):
         inventory = await asyncio.to_thread(main_db.get_reseller_product_inventory, owner_id)
         balance["products"] = [
             {"name": row["name"], "qty_remaining": int(row["qty_remaining"] or 0)}
             for row in inventory if row["is_active"]
         ]
-    else:
+    if supply["model"] != "fixed_product":
         credit = await asyncio.to_thread(main_db.get_reseller_credit, owner_id)
         balance["credit_gb"] = int(credit or 0)
     return {"sales_trend": advanced["revenue_trend"], "balance": balance}
@@ -5156,8 +5317,12 @@ async def api_reseller_self_service(admin=Depends(get_current_admin)):
         if int(row["qty_remaining"] or 0) > 0 and row["is_active"] and row["is_auto_provision"]:
             fixed.append(_reseller_product_view(row, row["qty_remaining"]))
     settings = await asyncio.to_thread(main_db.get_custom_config_settings)
+    membership = await asyncio.to_thread(main_db.get_reseller_membership, owner_id)
+    stats = await asyncio.to_thread(main_db.get_inline_reseller_stats, owner_id) if admin['role'] == 'owner' else None
     return {
         "profile": profile,
+        "membership": membership,
+        "commission_stats": stats,
         "supply": {"model": supply["model"], "fixed_product_id": supply["product_id"], "credit_gb": int(credit or 0)},
         "inventory": fixed,
         "custom_limits": {"min_gb": int(settings["min_gb"]), "max_gb": int(settings["max_gb"])},
@@ -5259,7 +5424,7 @@ async def api_reseller_self_fixed(body: ResellerSelfFixedBody, admin=Depends(get
         raise HTTPException(400, tr("در حال حاضر هر بار فقط یک محصول برای استفاده شخصی دریافت می‌شود."))
     owner_id, _ = await asyncio.to_thread(_reseller_owner_id_or_404)
     supply = await asyncio.to_thread(main_db.get_reseller_supply, owner_id)
-    if supply["model"] != "fixed_product":
+    if supply["model"] not in ("fixed_product", "hybrid"):
         raise HTTPException(403, tr("این محصول به موجودی نمایندگی شما اختصاص داده نشده است."))
     product = await asyncio.to_thread(main_db.get_product, body.product_id)
     if not product or not product["is_active"] or not product["is_auto_provision"]:
@@ -5279,7 +5444,7 @@ async def api_reseller_self_fixed(body: ResellerSelfFixedBody, admin=Depends(get
 async def api_reseller_self_custom(body: ResellerSelfBuildBody, admin=Depends(get_current_admin)):
     profile = _require_reseller_admin(admin)
     owner_id, _ = await asyncio.to_thread(_reseller_owner_id_or_404)
-    if profile.get("supply_model") != "volume_credit":
+    if profile.get("supply_model") not in ("volume_credit", "hybrid"):
         raise HTTPException(403, tr("ساخت آزاد کانفیگ فقط برای نمایندگی دارای اعتبار حجمی فعال است."))
     settings = await asyncio.to_thread(main_db.get_custom_config_settings)
     if body.volume_gb < int(settings["min_gb"]) or body.volume_gb > int(settings["max_gb"]):
@@ -8191,8 +8356,9 @@ TIER_MODEL_LABELS = {
     "discount": "تخفیف دائمی و خرید عمده",
     "fixed_product": "خرید عمده محصول",
     "volume_credit": "خرید عمده حجم",
+    "hybrid": "حجم + محصول",
 }
-TIER_FLAG_KEYS = ("is_enabled", "has_miniapp", "has_web_panel", "has_dedicated_bot", "auto_approve")
+TIER_FLAG_KEYS = ("is_enabled", "accepts_new", "has_miniapp", "has_web_panel", "has_dedicated_bot", "auto_approve", "cap_commission", "cap_discount", "personal_discount", "panel_analytics", "panel_discounts")
 
 
 class TierBody(BaseModel):
@@ -8212,6 +8378,22 @@ class TierBody(BaseModel):
     has_dedicated_bot: Optional[bool] = None
     auto_approve: Optional[bool] = None
     credit_limit_toman: Optional[int] = None
+    membership_fee_toman: Optional[int] = None
+    duration_days: Optional[int] = None
+    supply_mode: Optional[str] = None
+    accepts_new: Optional[bool] = None
+    allowed_product_ids: Optional[str] = None
+    default_panel_id: Optional[int] = None
+    cap_commission: Optional[bool] = None
+    cap_discount: Optional[bool] = None
+    personal_discount: Optional[bool] = None
+    panel_analytics: Optional[bool] = None
+    panel_discounts: Optional[bool] = None
+
+
+class TierCreateBody(BaseModel):
+    title: str
+    clone_from: Optional[str] = None
 
 
 class TierQtyDiscountBody(BaseModel):
@@ -8222,7 +8404,13 @@ class TierQtyDiscountBody(BaseModel):
 def _tier_view(row):
     d = row_to_dict(row)
     d["id"] = d["code"]
-    d["model_label"] = TIER_MODEL_LABELS.get(d["model"], d["model"])
+    d["supply_mode"] = d["model"] if d["model"] in Database.RESELLER_SUPPLY_MODELS else ""
+    d["builtin"] = d["code"] in Database.BUILTIN_RESELLER_TIERS
+    labels = [TIER_MODEL_LABELS[d["supply_mode"]]] if d["supply_mode"] else []
+    labels += [TIER_MODEL_LABELS[k] for k, cap in (("commission", "cap_commission"), ("discount", "cap_discount")) if d[cap]]
+    d["model_label"] = " + ".join(labels)
+    if d.get("accepts_new") is None:
+        d["accepts_new"] = 1
     for key in TIER_FLAG_KEYS:
         d[key] = bool(d[key])
     return d
@@ -8235,15 +8423,78 @@ def _tier_or_404(code: str):
     return row
 
 
+class MembershipChange(BaseModel):
+    version: str
+    action: str
+    days: int = 0
+    note: str = ''
+
+
+@app.get('/api/membership-ops')
+def membership_overview(admin=Depends(require_permission('resellers'))):
+    return db.membership_dashboard()
+
+
+@app.post('/api/membership-ops/discounts')
+def membership_discounts(body: dict, admin=Depends(require_permission('resellers'))):
+    values = body.get('values')
+    if not isinstance(values, list):
+        raise HTTPException(400, 'درصدهای تخفیف نامعتبر است.')
+    try:
+        db.set_membership_discounts(values)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    return {'ok': True}
+
+
+@app.get('/api/membership-ops/{uid}')
+def membership_details(uid: int, admin=Depends(require_permission('resellers'))):
+    return db.membership_history(uid)
+
+
+@app.post('/api/membership-ops/{uid}')
+def membership_action(uid: int, body: MembershipChange, admin=Depends(require_permission('resellers'))):
+    if len(body.note) > 1000:
+        raise HTTPException(400, 'یادداشت حداکثر هزار نویسه است.')
+    try:
+        db.membership_change(uid, body.action, body.version, admin['username'], body.note.strip(), body.days)
+    except ValueError as e:
+        raise HTTPException(409, str(e))
+    return {'ok': True}
+
+
 @app.get("/api/reseller-tiers")
 def api_reseller_tiers(admin=Depends(require_permission("resellers"))):
     out = []
+    report = db.get_reseller_tier_report()
     for row in db.list_reseller_tiers():
         d = _tier_view(row)
+        d["report"] = report.get(row["code"], {})
         d["qty_discounts"] = rows_to_list(db.list_tier_qty_discounts(row["code"]))
         d["members_count"] = len(db.list_tier_members(row["code"]))
         out.append(d)
     return out
+
+
+@app.post("/api/reseller-tiers")
+def api_create_reseller_tier(body: TierCreateBody, admin=Depends(require_permission("resellers"))):
+    try:
+        code = db.create_reseller_tier(body.title, body.clone_from)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    db.log_admin_action(admin["id"], "reseller_tier_create", code, "reseller_tier", None)
+    return {"ok": True, "code": code}
+
+
+@app.delete("/api/reseller-tiers/{code}")
+def api_delete_reseller_tier(code: str, admin=Depends(require_permission("resellers"))):
+    _tier_or_404(code)
+    try:
+        db.delete_reseller_tier(code)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    db.log_admin_action(admin["id"], "reseller_tier_delete", code, "reseller_tier", None)
+    return {"ok": True}
 
 
 @app.put("/api/reseller-tiers/{code}")
@@ -8255,6 +8506,10 @@ def api_update_reseller_tier(code: str, body: TierBody, admin=Depends(require_pe
         raise HTTPException(status_code=400, detail=tr("عنوان سطح نمی‌تواند خالی باشد."))
     if "credit_limit_toman" in fields and not 0 <= int(fields["credit_limit_toman"]) <= MAX_CREDIT_LIMIT_TOMAN:
         raise HTTPException(status_code=400, detail=tr("سقف اعتبار باید بین ۰ تا ۱۰ میلیارد تومان باشد."))
+    if not 0 <= int(fields.get("membership_fee_toman") or 0) <= MAX_CREDIT_LIMIT_TOMAN:
+        raise HTTPException(status_code=400, detail=tr("هزینه‌ی تمدید باید بین ۰ تا ۱۰ میلیارد تومان باشد."))
+    if not 0 <= int(fields.get("duration_days") or 0) <= 3650:
+        raise HTTPException(status_code=400, detail=tr("مدت دوره باید بین ۰ تا ۳۶۵۰ روز باشد."))
     try:
         db.update_reseller_tier(code, **fields)
     except ValueError as e:
@@ -8310,20 +8565,20 @@ class TierMemberBody(BaseModel):
 @app.post("/api/reseller-tiers/{code}/members")
 async def api_add_tier_member(code: str, body: TierMemberBody, admin=Depends(require_permission("resellers"))):
     tier = _tier_or_404(code)
-    if tier["model"] != "discount":
-        raise HTTPException(status_code=400, detail=tr("افزودن مستقیم عضو فقط برای سطح‌های تخفیفی ممکن است."))
+    if tier["model"] in Database.RESELLER_SUPPLY_MODELS:
+        raise HTTPException(status_code=400, detail=tr("برای سطح دارای تأمین از «نماینده کردن» در صفحه‌ی کاربر استفاده کنید."))
     tg_id = body.telegram_id
     if not (await asyncio.to_thread(db.get_user, tg_id)):
         raise HTTPException(status_code=404, detail=tr("کاربر یافت نشد."))
-    current = await asyncio.to_thread(db.get_agent_tier, tg_id)
+    current = await asyncio.to_thread(db.get_agent_tier, tg_id) or await asyncio.to_thread(db.get_suspended_tier, tg_id)
     if current == code:
         raise HTTPException(status_code=400, detail=tr("این کاربر همین الان عضو این سطح است."))
     if current:
         raise HTTPException(status_code=400, detail=tr("این کاربر همین الان نماینده‌ی سطح دیگری است."))
     discount_percent = body.discount_percent
-    if code == "silver":
+    if tier["personal_discount"]:
         if discount_percent is None:
-            raise HTTPException(status_code=400, detail=tr("برای نمایندگی نقره‌ای درصد تخفیف را مشخص کنید."))
+            raise HTTPException(status_code=400, detail=tr("درصد تخفیف را مشخص کنید."))
         if not 1 <= int(discount_percent) <= 100:
             raise HTTPException(status_code=400, detail=tr("درصد تخفیف باید بین ۱ تا ۱۰۰ باشد."))
     elif discount_percent is not None:
@@ -8340,10 +8595,14 @@ async def api_add_tier_member(code: str, body: TierMemberBody, admin=Depends(req
 
 @app.delete("/api/reseller-tiers/{code}/members/{user_id}")
 def api_remove_tier_member(code: str, user_id: int, admin=Depends(require_permission("resellers"))):
-    _tier_or_404(code)
+    tier = _tier_or_404(code)
     if db.get_user_reseller_tier(user_id) != code:
         raise HTTPException(status_code=404, detail=tr("این کاربر عضو این سطح نیست."))
+    if tier["model"] in Database.RESELLER_SUPPLY_MODELS:
+        raise HTTPException(status_code=400, detail=tr("این نماینده را از صفحه‌ی مدیریت نماینده‌ها حذف کنید."))
     db.set_user_reseller_tier(user_id, None)
+    if tier["cap_commission"]:
+        db.disable_inline_reseller(user_id)
     db.log_admin_action(admin["id"], "reseller_tier_member_remove", f"{code}: {user_id}", "user", user_id)
     return {"ok": True}
 
@@ -8477,9 +8736,9 @@ def api_edit_reseller(tg_id: int, body: ResellerManageBody, admin=Depends(requir
     user = db.get_user(tg_id)
     if not user:
         raise HTTPException(404, tr("کاربر یافت نشد."))
-    if body.supply_model is not None and body.supply_model not in ("volume_credit", "fixed_product"):
+    if body.supply_model is not None and body.supply_model not in Database.RESELLER_SUPPLY_MODELS:
         raise HTTPException(400, tr("مدل تامین نامعتبر است."))
-    if body.supply_model == "fixed_product":
+    if body.supply_model in ("fixed_product", "hybrid"):
         items = body.supply_products or []
         if not items and body.supply_product_id:
             items = [{"product_id": body.supply_product_id, "qty": 1}]
@@ -8492,7 +8751,7 @@ def api_edit_reseller(tg_id: int, body: ResellerManageBody, admin=Depends(requir
             if not product or not product["is_active"] or not product["is_auto_provision"]:
                 raise HTTPException(400, tr(f"محصول #{pid} فعال یا خودکار-ساز نیست."))
             seen.add(pid); normalized.append((pid, qty))
-        if not normalized: raise HTTPException(400, tr("حداقل یک محصول را انتخاب کنید."))
+        if not normalized and body.supply_model == "fixed_product": raise HTTPException(400, tr("حداقل یک محصول را انتخاب کنید."))
     panel_was_sent = "panel_server_id" in getattr(body, "model_fields_set", set())
     if panel_was_sent and body.panel_server_id is not None:
         panel = db.get_panel_server(body.panel_server_id)
@@ -8503,9 +8762,9 @@ def api_edit_reseller(tg_id: int, body: ResellerManageBody, admin=Depends(requir
     if body.enabled is not None:
         db.set_reseller_status(tg_id, body.enabled)
     if body.supply_model is not None:
-        normalized = normalized if body.supply_model == "fixed_product" else []
+        normalized = normalized if body.supply_model in ("fixed_product", "hybrid") else []
         db.set_reseller_supply_model(tg_id, body.supply_model, normalized[0][0] if normalized else None)
-        if body.supply_model == "fixed_product" and "supply_products" in getattr(body, "model_fields_set", set()):
+        if body.supply_model in ("fixed_product", "hybrid") and "supply_products" in getattr(body, "model_fields_set", set()):
             # تنظیم مستقیم موجودی چندمحصولی؛ هر محصول مقدار دقیقاً انتخاب‌شده را می‌گیرد.
             existing = {int(x["product_id"]): int(x["qty_remaining"] or 0) for x in db.get_reseller_product_inventory(tg_id)}
             wanted = {pid: qty for pid, qty in normalized}
@@ -8665,16 +8924,16 @@ async def api_quote_reseller_request(request_id: int, body: ResellerRequestQuote
     if body.price_toman <= 0:
         raise HTTPException(400, tr("هزینه باید عددی مثبت باشد."))
     tier = (await asyncio.to_thread(db.get_reseller_tier, req["tier_code"])) if req["tier_code"] else None
-    if tier and tier["model"] == "commission":
+    if tier and tier["cap_commission"]:
         low = int(tier["commission_min"] or 1)
         high = int(tier["commission_max"] or 100)
         if body.commission_percent is None:
-            raise HTTPException(400, tr("برای نمایندگی برنزی درصد کمیسیون را مشخص کنید."))
+            raise HTTPException(400, tr("درصد کمیسیون را مشخص کنید."))
         if not (low <= body.commission_percent <= high):
             raise HTTPException(400, tr(f"درصد کمیسیون باید بین {low} تا {high} باشد."))
-    if tier and tier["model"] == "discount":
+    if tier and tier["personal_discount"]:
         if body.discount_percent is None:
-            raise HTTPException(400, tr("برای نمایندگی نقره‌ای درصد تخفیف را مشخص کنید."))
+            raise HTTPException(400, tr("درصد تخفیف را مشخص کنید."))
         if not (1 <= body.discount_percent <= 100):
             raise HTTPException(400, tr("درصد تخفیف باید بین ۱ تا ۱۰۰ باشد."))
     payment_methods = None
@@ -8855,10 +9114,10 @@ async def _finalize_no_bot_reseller_request_web(req, request: Request = None):
 
 
 @app.get("/api/reseller-fixed-products")
-def api_reseller_fixed_products(admin=Depends(require_permission("resellers"))):
+def api_reseller_fixed_products(tier: Optional[str] = None, admin=Depends(require_permission("resellers"))):
     """محصولات مجاز برای مدل تامین «محصول آماده»، همان لیستی که در فرم درخواست
     نمایندگی کاربر هم استفاده می‌شود."""
-    return [{"id": p["id"], "name": p["name"]} for p in db.get_reseller_fixed_products()]
+    return [{"id": p["id"], "name": p["name"]} for p in db.get_reseller_fixed_products(tier)]
 
 
 def _decode_reseller_supply_items(request_text):
@@ -8920,7 +9179,12 @@ async def _provision_reseller_tier(tg_id: int, tier, body: "MakeResellerBody", r
         if not (low <= percent <= high):
             raise HTTPException(400, tr(f"درصد کمیسیون باید بین {low} تا {high} باشد."))
         (await asyncio.to_thread(db.enable_inline_reseller, tg_id, percent))
-        (await asyncio.to_thread(db.set_user_reseller_tier, tg_id, tier["code"]))
+        discount = None
+        if tier["personal_discount"]:
+            discount = int(body.discount_percent or 0)
+            if not 1 <= discount <= 100:
+                raise HTTPException(400, tr("درصد تخفیف باید بین ۱ تا ۱۰۰ باشد."))
+        (await asyncio.to_thread(db.set_user_reseller_tier, tg_id, tier["code"], discount))
         (await asyncio.to_thread(db.log_admin_action,
             admin["id"], "reseller_change_tier" if is_change else "reseller_make_direct",
             f"کاربر {tg_id} {'به سطح جدید' if is_change else 'مستقیم در سطح'} {tier['code']} نماینده شد ({percent}٪) (پنل وب - {admin['username']})",
@@ -8936,9 +9200,9 @@ async def _provision_reseller_tier(tg_id: int, tier, body: "MakeResellerBody", r
         return {"ok": True}
     if tier["model"] == "discount":
         discount_percent = body.discount_percent
-        if tier["code"] == "silver":
+        if tier["personal_discount"]:
             if discount_percent is None:
-                raise HTTPException(400, tr("برای نمایندگی نقره‌ای درصد تخفیف را مشخص کنید."))
+                raise HTTPException(400, tr("درصد تخفیف را مشخص کنید."))
             if not 1 <= int(discount_percent) <= 100:
                 raise HTTPException(400, tr("درصد تخفیف نقره‌ای باید بین ۱ تا ۱۰۰ باشد."))
         elif discount_percent is not None:
@@ -8952,12 +9216,18 @@ async def _provision_reseller_tier(tg_id: int, tier, body: "MakeResellerBody", r
         await notify_user(
             tg_id,
             (f"✅ سطح نمایندگی شما توسط مدیریت به {tier_label} تغییر کرد.\n" if is_change else f"✅ شما توسط مدیریت در سطح {tier_label} قرار گرفتید.\n")
-            + f"🏷 تخفیف اختصاصی نمایندگی: {discount_percent}٪\nتخفیف خرید عمده نیز در صورت رسیدن به پلکان مربوطه اعمال می‌شود.",
+            + f"🏷 تخفیف اختصاصی نمایندگی: {discount_percent or tier['permanent_discount_percent'] or 0}٪\nتخفیف خرید عمده نیز در صورت رسیدن به پلکان مربوطه اعمال می‌شود.",
         )
         return {"ok": True}
-    if tier["model"] not in ("volume_credit", "fixed_product"):
+    if tier["model"] not in Database.RESELLER_SUPPLY_MODELS:
         raise HTTPException(400, tr("مدل این سطح پشتیبانی نمی‌شود."))
 
+    if tier["personal_discount"] and not 1 <= int(body.discount_percent or 0) <= 100:
+        raise HTTPException(400, tr("درصد تخفیف باید بین ۱ تا ۱۰۰ باشد."))
+    if tier["cap_commission"]:
+        low, high = tier["commission_min"] or 1, tier["commission_max"] or 100
+        if not low <= int(body.percent or 0) <= high:
+            raise HTTPException(400, tr(f"درصد کمیسیون باید بین {low} تا {high} باشد."))
     body.supply_model = tier["model"]
     body.bot_choice = "dedicated" if tier["has_dedicated_bot"] else "none"
     body.wants_web_panel = bool(tier["has_web_panel"])
@@ -8984,6 +9254,9 @@ async def _provision_reseller_tier(tg_id: int, tier, body: "MakeResellerBody", r
             fixed_items = [{"product_id": int(body.supply_product_id), "quantity": int(body.supply_qty)}]
         if not fixed_items:
             raise HTTPException(400, tr("حداقل یک محصول و تعداد آن را انتخاب کنید."))
+        allowed_ids = {p["id"] for p in db.get_reseller_fixed_products(tier["code"])}
+        if any(item["product_id"] not in allowed_ids for item in fixed_items):
+            raise HTTPException(400, tr("این محصول برای این سطح مجاز نیست."))
         for item in fixed_items:
             product = db.get_product(item["product_id"])
             if not product or not product["is_active"] or not product["is_auto_provision"]:
@@ -9013,6 +9286,10 @@ async def _provision_reseller_tier(tg_id: int, tier, body: "MakeResellerBody", r
         body.supply_model, body.supply_product_id, body.supply_qty, body.bot_choice,
         int(body.wants_web_panel), int(body.wants_miniapp), tier["code"],
     ))
+    if tier["cap_commission"]:
+        (await asyncio.to_thread(db.set_reseller_request_commission, request_id, int(body.percent)))
+    if tier["personal_discount"]:
+        (await asyncio.to_thread(db.set_reseller_request_discount, request_id, int(body.discount_percent)))
     (await asyncio.to_thread(db.log_admin_action,
         admin["id"], "reseller_change_tier" if is_change else "reseller_make_direct",
         f"کاربر {tg_id} {'به سطح جدید نماینده شد' if is_change else 'مستقیم نماینده شد'} (درخواست #{request_id}) (پنل وب - {admin['username']})",

@@ -68,12 +68,12 @@ async def _send_tutorial_picker_web(bot_token: str, user_tg_id: int, db) -> None
         pass
 
 
-async def _send_vpn_files_web(db, link, bot_token, user_tg_id, order_id=None):
+async def _send_vpn_files_web(db, link, bot_token, user_tg_id, order_id=None, *, service=None):
     async def send_one(f, **options):
         return await tg_send_doc(bot_token, user_tg_id, f["content"], f["filename"], f["label"][:200], **options)
 
     try:
-        files = await delivery_extras.collect_vpn_files(db, link, order_id)
+        files = await delivery_extras.collect_vpn_files(db, link, order_id, service=service)
         if files:
             await tg_send(bot_token, user_tg_id, "📎 فایل‌های اتصال این سرویس (WireGuard / OpenVPN):")
             await delivery_extras.send_vpn_documents(db, files, send_one)
@@ -170,8 +170,7 @@ async def deliver_config_to_user_web(
         sent = False
         home_markup = delivery_home_markup_dict(db, user_tg_id)
         try:
-            links_only = await asyncio.to_thread(delivery_extras.wui_links_only, db, link, order_id) if db is not None else False
-            qr_bytes = None if links_only else await qr_bytes_with_fallback(link, db)
+            qr_bytes = await qr_bytes_with_fallback(link, db)
             if qr_bytes:
                 sent = await tg_send_photo(bot_token, user_tg_id, qr_bytes, "config_qr.png", caption, parse_mode="HTML",
                                            reply_markup=home_markup if not extras else None)
@@ -186,11 +185,9 @@ async def deliver_config_to_user_web(
         for e_i, extra in enumerate(extras):
             await _send_html(extra, reply_markup=home_markup if e_i == len(extras) - 1 else None)
 
-        if db is not None:
-            await _send_vpn_files_web(db, link, bot_token, user_tg_id, order_id)
-
-    for owner_link in await asyncio.to_thread(delivery_extras.owner_links_for_files, db, order_id, links):
-        await _send_vpn_files_web(db, owner_link, bot_token, user_tg_id, order_id)
+    targets = await asyncio.to_thread(delivery_extras.delivery_file_targets, db, order_id, links, user_tg_id)
+    for file_link, service in targets:
+        await _send_vpn_files_web(db, file_link, bot_token, user_tg_id, order_id, service=service)
 
     if final_price is not None:
         await tg_send(bot_token, user_tg_id, build_summary_text(final_price, total))
