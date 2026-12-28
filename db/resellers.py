@@ -1,4 +1,5 @@
 #‍​‌‌​​​‌‌​‌‌​​‌​‌​‌‌​‌‌​​​‌‌​​‌​‌​‌‌​‌‌‌​​‌‌​‌‌‌‌​‌‌‌​​‌​‍
+from .membership_ops import MembershipOps, event, stop
 from i18n import tr
 from notification_i18n import send_telegram
 # -*- coding: utf-8 -*-
@@ -6,14 +7,31 @@ from .constants import *
 from .constants import _wallet_tag
 #‍​‌‌​​​‌‌​‌‌​​‌​‌​‌‌​‌‌​​​‌‌​​‌​‌​‌‌​‌‌‌​​‌‌​‌‌‌‌​‌‌‌​​‌​‍
 
-class ResellersMixin:
+def _renew_markup():
+    from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+    return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=tr("🔄 تمدید نمایندگی"), callback_data="rt:renew")]])
+
+
+import secrets
+
+class ResellersMixin(MembershipOps):
+    RESELLER_SUPPLY_MODELS = ("volume_credit", "fixed_product", "hybrid")
+    BUILTIN_RESELLER_TIERS = ("bronze", "silver", "gold", "vip")
+
     def _seed_default_reseller_tiers(self, conn):
-        for row in self.RESELLER_TIER_DEFAULTS:
+        seeded = conn.execute("SELECT 1 FROM settings WHERE key='reseller_tiers_seeded'").fetchone()
+        for row in (() if seeded else self.RESELLER_TIER_DEFAULTS):
             cols = list(row)
             conn.execute(
                 f"INSERT OR IGNORE INTO reseller_tiers ({', '.join(cols)}) VALUES ({', '.join('?' * len(cols))})",
                 [row[c] for c in cols],
             )
+        conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('reseller_tiers_seeded','1')")
+        conn.execute(
+            "UPDATE reseller_tiers SET cap_commission=(model='commission'), cap_discount=(model='discount'), "
+            "personal_discount=(code='silver'), panel_analytics=(code='vip'), panel_discounts=(code='vip') "
+            "WHERE cap_commission IS NULL"
+        )
         # مهاجرت یک‌باره: نسخه‌های قبلی نقره‌ای را به‌صورت پیش‌فرض خاموش داشتند؛
         # در سیستم چهارسطحی جدید هر چهار سطح باید قابل درخواست باشند. بعد از یک‌بار
         # اعمال، ادمین می‌تواند نقره‌ای را دوباره دستی غیرفعال کند.
@@ -66,9 +84,11 @@ class ResellersMixin:
         conn.execute("UPDATE commission_reseller_requests SET status='migrated', updated_at=CURRENT_TIMESTAMP WHERE status='pending'")
 
 
-    def list_reseller_tiers(self, enabled_only: bool = False):
+    def list_reseller_tiers(self, enabled_only: bool = False, open_only: bool = False):
         query = "SELECT * FROM reseller_tiers"
-        if enabled_only:
+        if open_only:
+            query += " WHERE is_enabled=1 AND COALESCE(accepts_new, 1)=1"
+        elif enabled_only:
             query += " WHERE is_enabled=1"
         with self._get_conn() as conn:
             return conn.execute(query + " ORDER BY sort_order, code").fetchall()
@@ -79,7 +99,58 @@ class ResellersMixin:
             return conn.execute("SELECT * FROM reseller_tiers WHERE code=?", (code,)).fetchone()
 
 
-    def update_reseller_tier(self, code: str, **fields) -> bool:
+    def create_reseller_tier(self, title: str, clone_from: str = None) -> str:
+        title = (title or "").strip()
+        if not title:
+            raise ValueError("عنوان سطح نمی‌تواند خالی باشد")
+        code = "t" + secrets.token_hex(4)
+        with self._get_conn() as conn:
+            if clone_from:
+                source = conn.execute("SELECT * FROM reseller_tiers WHERE code=?", (clone_from,)).fetchone()
+                if not source:
+                    raise ValueError("سطح مبدا پیدا نشد")
+                data = dict(source)
+            else:
+                data = {
+                    "icon": "🤝", "model": "commission", "cap_commission": 1, "cap_discount": 0,
+                    "personal_discount": 0, "panel_analytics": 0, "panel_discounts": 0, "duration_days": 30,
+                }
+            last = conn.execute("SELECT COALESCE(MAX(sort_order), 0) AS m FROM reseller_tiers").fetchone()["m"]
+            data.update(code=code, title=title, is_enabled=0, sort_order=last + 10)
+            conn.execute(
+                f"INSERT INTO reseller_tiers ({', '.join(data)}) VALUES ({', '.join('?' * len(data))})",
+                list(data.values()),
+            )
+            if clone_from:
+                conn.execute(
+                    "INSERT INTO reseller_tier_qty_discounts (tier_code, min_qty, discount_percent) "
+                    "SELECT ?, min_qty, discount_percent FROM reseller_tier_qty_discounts WHERE tier_code=?",
+                    (code, clone_from),
+                )
+        return code
+
+
+    def _tier_usage(self, conn, code: str) -> int:
+        members = conn.execute("SELECT COUNT(*) AS c FROM users WHERE reseller_tier=?", (code,)).fetchone()["c"]
+        pending = conn.execute(
+            "SELECT COUNT(*) AS c FROM reseller_requests WHERE tier_code=? AND status IN "
+            "('pending_review','awaiting_payment','awaiting_payment_review','awaiting_bot_info')",
+            (code,),
+        ).fetchone()["c"]
+        return members + pending
+
+
+    def delete_reseller_tier(self, code: str) -> bool:
+        if code in self.BUILTIN_RESELLER_TIERS:
+            raise ValueError("سطح‌های پیش‌فرض حذف نمی‌شوند؛ آن‌ها را غیرفعال کنید")
+        with self._get_conn() as conn:
+            if self._tier_usage(conn, code):
+                raise ValueError("این سطح عضو یا درخواست باز دارد؛ اول آن‌ها را تعیین تکلیف کنید یا سطح را غیرفعال کنید")
+            conn.execute("DELETE FROM reseller_tier_qty_discounts WHERE tier_code=?", (code,))
+            return conn.execute("DELETE FROM reseller_tiers WHERE code=?", (code,)).rowcount > 0
+
+
+    def update_reseller_tier(self, code: str, supply_mode: str = None, **fields) -> bool:
         allowed = (
             set(self.RESELLER_TIER_TEXT_FIELDS) | set(self.RESELLER_TIER_FLAG_FIELDS) | set(self.RESELLER_TIER_INT_FIELDS)
         )
@@ -99,12 +170,28 @@ class ResellersMixin:
         for key in self.RESELLER_TIER_PERCENT_FIELDS:
             if clean.get(key) is not None and not 0 <= clean[key] <= 100:
                 raise ValueError(f"{key} باید بین ۰ تا ۱۰۰ باشد")
-        if not clean:
+        if not clean and supply_mode is None:
             return False
+        if supply_mode not in (None, "", *self.RESELLER_SUPPLY_MODELS):
+            raise ValueError("نوع تأمین نامعتبر است")
         with self._get_conn() as conn:
             current = conn.execute("SELECT * FROM reseller_tiers WHERE code=?", (code,)).fetchone()
             if not current:
                 return False
+            old_supply = current["model"] if current["model"] in self.RESELLER_SUPPLY_MODELS else ""
+            supply = old_supply if supply_mode is None else supply_mode
+            commission = clean.get("cap_commission", current["cap_commission"])
+            discount = clean.get("cap_discount", current["cap_discount"])
+            if not (supply or commission or discount):
+                raise ValueError("حداقل یک قابلیت (کمیسیون، تخفیف یا تأمین) را روشن کنید")
+            personal = clean.get("personal_discount", current["personal_discount"])
+            if personal and not discount:
+                raise ValueError("تخفیف اختصاصی بدون روشن بودن «تخفیف خرید» اعمال نمی‌شود")
+            if (supply != old_supply or bool(commission) != bool(current["cap_commission"])) and self._tier_usage(conn, code):
+                raise ValueError("نوع تأمین و کمیسیون سطحی که عضو یا درخواست باز دارد تغییر نمی‌کند؛ از سطح کپی بگیرید")
+            clean["model"] = supply or ("commission" if commission else "discount")
+            if not supply:
+                clean.update(has_miniapp=0, has_web_panel=0, has_dedicated_bot=0)
             low = clean["commission_min"] if "commission_min" in clean else current["commission_min"]
             high = clean["commission_max"] if "commission_max" in clean else current["commission_max"]
             if low is not None and high is not None and low > high:
@@ -128,7 +215,9 @@ class ResellersMixin:
             if not 1 <= discount_percent <= 100:
                 raise ValueError("درصد تخفیف باید بین ۱ تا ۱۰۰ باشد.")
         with self._get_conn() as conn:
-            if code == "silver" and discount_percent is None:
+            tier = conn.execute("SELECT * FROM reseller_tiers WHERE code=?", (code,)).fetchone() if code else None
+            personal = bool(tier and tier["personal_discount"])
+            if personal and discount_percent is None:
                 # تمدید/فعال‌سازی مجدد بدون درصد جدید: درصدی که ادمین قبلاً برای
                 # این نماینده تعیین کرده نباید پاک شود (فعلی، یا آخرین درصد قبل از انقضا).
                 cur_row = conn.execute(
@@ -137,11 +226,85 @@ class ResellersMixin:
                 ).fetchone()
                 if cur_row:
                     discount_percent = cur_row["reseller_discount_percent"] or cur_row["reseller_discount_percent_prev"] or None
+            if tier:
+                if expires_at is None:
+                    expires_at = self._tier_expiry(conn, user_tg_id, tier)
+                self._resume_reseller_bots(conn, user_tg_id)
+                conn.execute("UPDATE users SET reseller_reminder_sent='' WHERE telegram_id=?", (user_tg_id,))
             cur = conn.execute(
                 "UPDATE users SET reseller_tier=?, reseller_discount_percent=?, reseller_discount_percent_prev=NULL, reseller_expires_at=? WHERE telegram_id=?",
-                (code or None, discount_percent if code == "silver" else None, expires_at, user_tg_id),
+                (code or None, discount_percent if personal else None, expires_at, user_tg_id),
             )
+            if tier and tier["cap_commission"]:
+                self._enable_tier_commission(conn, user_tg_id, tier)
+            if tier:
+                self._apply_tier_panel(conn, user_tg_id, tier)
             return cur.rowcount > 0
+
+
+    def _tier_expiry(self, conn, user_tg_id: int, tier):
+        """New expiry for a tier; an unexpired period of the same tier is extended."""
+        days = int(tier["duration_days"] or 0)
+        if days <= 0:
+            return None
+        base = datetime.utcnow()
+        row = conn.execute("SELECT reseller_tier, reseller_expires_at FROM users WHERE telegram_id=?", (user_tg_id,)).fetchone()
+        if row and row["reseller_tier"] == tier["code"] and row["reseller_expires_at"]:
+            try:
+                base = max(base, datetime.fromisoformat(row["reseller_expires_at"]))
+            except ValueError:
+                pass
+        return (base + timedelta(days=days)).isoformat()
+
+
+
+    def get_suspended_tier(self, user_tg_id: int):
+        with self._get_conn() as conn:
+            row = conn.execute(
+                "SELECT reseller_tier FROM users WHERE telegram_id=? AND reseller_reminder_sent LIKE 'suspended%'",
+                (user_tg_id,),
+            ).fetchone()
+        return row["reseller_tier"] if row else None
+
+
+    def _apply_tier_panel(self, conn, user_tg_id: int, tier):
+        if tier["default_panel_id"] and tier["model"] in self.RESELLER_SUPPLY_MODELS:
+            conn.execute(
+                "UPDATE users SET reseller_panel_id=? WHERE telegram_id=? AND reseller_panel_id IS NULL "
+                "AND EXISTS (SELECT 1 FROM panel_servers WHERE id=?)",
+                (tier["default_panel_id"], user_tg_id, tier["default_panel_id"]),
+            )
+
+
+    def get_reseller_tier_report(self) -> dict:
+        report = {}
+        with self._get_conn() as conn:
+            for key, sql in (
+                ("commission_paid", "SELECT u.reseller_tier AS code, SUM(l.commission_amount) AS v "
+                 "FROM reseller_inline_commission_log l JOIN users u ON u.telegram_id=l.owner_reseller_id "
+                 "WHERE u.reseller_tier IS NOT NULL GROUP BY u.reseller_tier"),
+                ("discount_given", "SELECT u.reseller_tier AS code, SUM(o.tier_discount_amount) AS v "
+                 "FROM orders o JOIN users u ON u.telegram_id=o.user_id "
+                 "WHERE u.reseller_tier IS NOT NULL AND o.status='approved' GROUP BY u.reseller_tier"),
+            ):
+                for row in conn.execute(sql).fetchall():
+                    report.setdefault(row["code"], {})[key] = int(row["v"] or 0)
+        return report
+
+
+    def _enable_tier_commission(self, conn, user_tg_id: int, tier):
+        row = conn.execute(
+            "SELECT commission_percent FROM reseller_requests WHERE user_id=? AND tier_code=? "
+            "AND commission_percent IS NOT NULL ORDER BY id DESC LIMIT 1",
+            (user_tg_id, tier["code"]),
+        ).fetchone()
+        percent = int((row["commission_percent"] if row else None) or tier["commission_min"] or 10)
+        conn.execute(
+            "UPDATE users SET inline_reseller_commission_percent=CASE WHEN inline_reseller_enabled=1 "
+            "THEN COALESCE(inline_reseller_commission_percent, ?) ELSE ? END, inline_reseller_enabled=1 "
+            "WHERE telegram_id=?",
+            (percent, percent, user_tg_id),
+        )
 
 
     def get_reseller_membership(self, user_tg_id: int) -> dict:
@@ -155,21 +318,29 @@ class ResellersMixin:
         return dict(row) if row else {}
 
 
-    def activate_reseller_membership(self, user_tg_id: int, tier_code: str, admin_id: int = None, charge_fee: bool = True) -> dict:
+    def activate_reseller_membership(self, user_tg_id: int, tier_code: str, admin_id: int = None, charge_fee: bool = True, *, renewal=False, token=None) -> dict:
         with self._get_conn() as conn:
+            conn.execute('BEGIN IMMEDIATE')
             tier = conn.execute("SELECT * FROM reseller_tiers WHERE code=?", (tier_code,)).fetchone()
-            user = conn.execute("SELECT reseller_expires_at, referral_credit, reseller_discount_percent, reseller_discount_percent_prev FROM users WHERE telegram_id=?", (user_tg_id,)).fetchone()
+            user = conn.execute("SELECT * FROM users WHERE telegram_id=?", (user_tg_id,)).fetchone()
             if not tier or not user:
                 return {"ok": False, "reason": "not_found"}
             fee = int(tier["membership_fee_toman"] or 0)
+            duration_days = tier['duration_days']
+            if renewal:
+                offers = self._offers(conn, user_tg_id)
+                offer = next((q for q in offers if q['token'] == token or (token is None and q['periods'] == 1)), None)
+                if not offer or user['reseller_tier'] != tier_code:
+                    return {'ok': False, 'reason': 'stale_offer'}
+                fee, duration_days = offer['fee'], offer['days']
+                charge_fee = True
             if charge_fee and fee > 0 and not self._charge_wallet_atomic(conn, user_tg_id, fee):
                 return {"ok": False, "reason": "insufficient_balance", "fee": fee, "balance": int(user["referral_credit"] or 0)}
-            duration_days = tier["duration_days"]
             new_expiry = None
             if duration_days is not None and int(duration_days) > 0:
                 now = datetime.utcnow()
                 base = now
-                if user["reseller_expires_at"]:
+                if user['reseller_tier'] == tier_code and user["reseller_expires_at"]:
                     try:
                         old_dt = datetime.fromisoformat(user["reseller_expires_at"])
                         if old_dt > now:
@@ -177,37 +348,40 @@ class ResellersMixin:
                     except Exception:
                         pass
                 new_expiry = (base + timedelta(days=int(duration_days))).isoformat()
-            is_full = tier["model"] in ("fixed_product", "volume_credit")
+            is_full = tier["model"] in self.RESELLER_SUPPLY_MODELS
+            self._resume_reseller_bots(conn, user_tg_id)
             conn.execute(
                 "UPDATE users SET reseller_tier=?, reseller_expires_at=?, reseller_reminder_sent='', is_reseller=? WHERE telegram_id=?",
                 (tier_code, new_expiry, 1 if is_full else 0, user_tg_id),
             )
-            if tier["model"] == "commission":
-                # بدون این پرچم، نماینده‌ی سطح کمیسیونی هیچ کارمزدی نمی‌گیرد.
-                conn.execute(
-                    "UPDATE users SET inline_reseller_enabled=1, "
-                    "inline_reseller_commission_percent=COALESCE(inline_reseller_commission_percent, ?) "
-                    "WHERE telegram_id=?",
-                    (int(tier["commission_min"] or 10), user_tg_id),
-                )
-            if tier_code == "silver":
-                # درصد تخفیف اختصاصی نقره‌ای با تمدید حفظ شود (اگر هنگام انقضا پاک شده بود، برگردد)
+            if tier["cap_commission"]:
+                self._enable_tier_commission(conn, user_tg_id, tier)
+            self._apply_tier_panel(conn, user_tg_id, tier)
+            if tier["personal_discount"]:
                 keep = user["reseller_discount_percent"] or user["reseller_discount_percent_prev"]
+                if not keep:
+                    row = conn.execute(
+                        "SELECT discount_percent FROM reseller_requests WHERE user_id=? AND tier_code=? "
+                        "AND discount_percent IS NOT NULL ORDER BY id DESC LIMIT 1",
+                        (user_tg_id, tier_code),
+                    ).fetchone()
+                    keep = row["discount_percent"] if row else None
                 if keep:
                     conn.execute(
                         "UPDATE users SET reseller_discount_percent=?, reseller_discount_percent_prev=NULL WHERE telegram_id=?",
                         (int(keep), user_tg_id),
                     )
+            event(conn, {'telegram_id': user_tg_id, 'reseller_tier': tier_code}, 'renew' if renewal else 'activate', str(admin_id or user_tg_id), amount=fee if charge_fee else 0, days=duration_days or 0, expiry=new_expiry)
             return {"ok": True, "expires_at": new_expiry, "fee": fee, "duration_days": duration_days, "tier_code": tier_code}
 
 
-    def renew_reseller_membership(self, user_tg_id: int, tier_code: str = None) -> dict:
+    def renew_reseller_membership(self, user_tg_id: int, tier_code: str = None, *, token=None) -> dict:
         with self._get_conn() as conn:
             row = conn.execute("SELECT reseller_tier FROM users WHERE telegram_id=?", (user_tg_id,)).fetchone()
         code = tier_code or (row["reseller_tier"] if row else None)
         if not code:
             return {"ok": False, "reason": "no_tier"}
-        return self.activate_reseller_membership(user_tg_id, code, charge_fee=True)
+        return self.activate_reseller_membership(user_tg_id, code, charge_fee=True, renewal=True, token=token)
 
 
     def claim_reseller_expiry_reminders(self, now: datetime = None, limit: int = 100) -> list:
@@ -219,8 +393,8 @@ class ResellersMixin:
             rows = conn.execute(
                 "SELECT telegram_id, reseller_tier, reseller_expires_at, reseller_reminder_sent "
                 "FROM users WHERE reseller_tier IS NOT NULL AND reseller_expires_at IS NOT NULL "
-                "AND reseller_expires_at>? ORDER BY reseller_expires_at LIMIT ?",
-                (now.isoformat(), int(limit) * 4),
+                "AND reseller_expires_at>? AND reseller_expires_at<=? ORDER BY reseller_expires_at",
+                (now.isoformat(), (now + timedelta(days=7)).isoformat()),
             ).fetchall()
             for row in rows:
                 try:
@@ -228,7 +402,7 @@ class ResellersMixin:
                 except Exception:
                     continue
                 days_left = (expiry - now).total_seconds() / 86400
-                target = next((d for d in (7, 3, 1) if days_left <= d and days_left > 0), None)
+                target = next((d for d in (1, 3, 7) if days_left <= d and days_left > 0), None)
                 if target is None:
                     continue
                 sent = {x for x in (row["reseller_reminder_sent"] or "").split(",") if x}
@@ -236,8 +410,8 @@ class ResellersMixin:
                     continue
                 new_sent = ",".join(sorted(sent | {str(target)}, key=int))
                 cur = conn.execute(
-                    "UPDATE users SET reseller_reminder_sent=? WHERE telegram_id=? AND reseller_reminder_sent=?",
-                    (new_sent, row["telegram_id"], row["reseller_reminder_sent"] or ""),
+                    "UPDATE users SET reseller_reminder_sent=? WHERE telegram_id=? AND COALESCE(reseller_reminder_sent,'')=? AND reseller_expires_at=?",
+                    (new_sent, row["telegram_id"], row["reseller_reminder_sent"] or "", row['reseller_expires_at']),
                 )
                 if cur.rowcount:
                     candidates.append({"user_id": row["telegram_id"], "tier_code": row["reseller_tier"], "expires_at": row["reseller_expires_at"], "days": target})
@@ -247,39 +421,34 @@ class ResellersMixin:
 
 
     def process_reseller_expiries(self, now: datetime = None, limit: int = 100) -> list:
+        """Suspend expired memberships without deleting bots, credit, customers or settings."""
         now = now or datetime.utcnow()
         with self._get_conn() as conn:
             rows = conn.execute(
                 "SELECT telegram_id, reseller_tier FROM users WHERE reseller_tier IS NOT NULL AND reseller_expires_at IS NOT NULL "
-                "AND reseller_expires_at<=? ORDER BY reseller_expires_at LIMIT ?",
+                "AND reseller_expires_at<=? AND COALESCE(reseller_reminder_sent, '') NOT LIKE 'suspended%' "
+                "ORDER BY reseller_expires_at LIMIT ?",
                 (now.isoformat(), int(limit)),
             ).fetchall()
         expired = []
         for row in rows:
             try:
-                prev_percent = None
-                if row["reseller_tier"] == "silver":
-                    with self._get_conn() as conn:
-                        pr = conn.execute(
-                            "SELECT reseller_discount_percent FROM users WHERE telegram_id=?", (row["telegram_id"],)
-                        ).fetchone()
-                    prev_percent = (pr["reseller_discount_percent"] if pr else None) or None
-                self.wipe_agent_state(row["telegram_id"])
                 with self._get_conn() as conn:
-                    conn.execute(
-                        "UPDATE users SET is_reseller=0, reseller_expires_at=NULL, reseller_tier=NULL, reseller_discount_percent=NULL, "
-                        "reseller_discount_percent_prev=?, "
-                        "inline_reseller_enabled=0, reseller_credit_gb=0, reseller_supply_model='volume_credit', fixed_product_main_id=NULL, reseller_panel_id=NULL WHERE telegram_id=?",
-                        (prev_percent, row["telegram_id"]),
-                    )
+                    conn.execute('BEGIN IMMEDIATE')
+                    current = conn.execute("SELECT * FROM users WHERE telegram_id=? AND reseller_tier=? AND reseller_expires_at<=? AND COALESCE(reseller_reminder_sent,'') NOT LIKE 'suspended%'", (row['telegram_id'],row['reseller_tier'],now.isoformat())).fetchone()
+                    if not current:
+                        continue
+                    stop(conn, current, now)
+                    event(conn, current, 'expired', 'system', expiry=current['reseller_expires_at'])
                 expired.append({"user_id": row["telegram_id"], "tier_code": row["reseller_tier"]})
             except Exception:
-                logger.exception("پاکسازی نمایندگی منقضی کاربر %s ناموفق بود", row["telegram_id"])
+                logger.exception("توقف نمایندگی منقضی کاربر %s ناموفق بود", row["telegram_id"])
         return expired
 
     async def reseller_expiry_loop(self, bot=None, interval: int = 3600):
         """worker ساعتی. اگر bot داده شود، یادآوری و پیام انقضا را هم ارسال می‌کند؛
         بدون bot فقط پاکسازی DB انجام می‌شود."""
+        db = self
         while True:
             try:
                 if bot is not None:
@@ -288,14 +457,14 @@ class ResellersMixin:
                         try:
                             tier = await asyncio.to_thread(self.get_reseller_tier, item["tier_code"])
                             label = f"{tier['icon']} {tier['title']}" if tier else item["tier_code"]
-                            await send_telegram(bot, db, item["user_id"], tr(f"⏳ یادآوری انقضای نمایندگی\n\nسطح: {label}\nفقط {item['days']} روز تا پایان عضویت باقی مانده است.\nتاریخ انقضا: {item['expires_at']}\n\nبرای تمدید، هزینه‌ی دوره‌ی بعدی از کیف پول اعتباری کسر می‌شود."))
+                            await send_telegram(bot, db, item["user_id"], tr(f"⏳ یادآوری انقضای نمایندگی\n\nسطح: {label}\nفقط {item['days']} روز تا پایان عضویت باقی مانده است.\nتاریخ انقضا: {item['expires_at']}\n\nبرای تمدید، هزینه‌ی دوره‌ی بعدی از کیف پول اعتباری کسر می‌شود."), reply_markup=_renew_markup())
                         except Exception:
                             logger.exception("ارسال یادآوری نمایندگی به %s ناموفق بود", item["user_id"])
                 expired = await asyncio.to_thread(self.process_reseller_expiries)
                 if bot is not None:
                     for item in expired:
                         try:
-                            await send_telegram(bot, db, item["user_id"], tr("⚠️ عضویت نمایندگی شما منقضی شد. تنظیمات و دسترسی‌های نمایندگی غیرفعال شدند؛ سرویس‌های ساخته‌شده‌ی شما حذف نشده‌اند. برای ادامه، دوباره درخواست/تمدید نمایندگی ثبت کنید."))
+                            await send_telegram(bot, db, item["user_id"], tr("⚠️ عضویت نمایندگی شما منقضی شد و نمایندگی متوقف شد. بات، اعتبار، مشتری‌ها و تنظیمات شما حذف نشده‌اند و با تمدید دوباره فعال می‌شوند."), reply_markup=_renew_markup())
                         except Exception:
                             logger.exception("ارسال پیام انقضای نمایندگی به %s ناموفق بود", item["user_id"])
                     report_chat_id = self.get_setting("report_chat_id", "")
@@ -424,11 +593,13 @@ class ResellersMixin:
         total = unit_price * quantity
         info = {"percent": 0, "amount": 0, "total": total, "total_after": total, "title": "", "icon": ""}
         with self._get_conn() as conn:
-            user = conn.execute("SELECT reseller_tier, reseller_discount_percent FROM users WHERE telegram_id=?", (user_tg_id,)).fetchone()
+            user = conn.execute("SELECT reseller_tier, reseller_discount_percent, reseller_expires_at FROM users WHERE telegram_id=?", (user_tg_id,)).fetchone()
             if not user or not user["reseller_tier"]:
                 return info
+            if user["reseller_expires_at"] and user["reseller_expires_at"] <= datetime.utcnow().isoformat():
+                return info
             tier = conn.execute("SELECT * FROM reseller_tiers WHERE code=?", (user["reseller_tier"],)).fetchone()
-            if not tier or not tier["is_enabled"] or tier["model"] != "discount":
+            if not tier or not tier["is_enabled"] or not tier["cap_discount"]:
                 return info
             bulk = conn.execute(
                 "SELECT MAX(discount_percent) AS p FROM reseller_tier_qty_discounts WHERE tier_code=? AND min_qty<=?",
@@ -484,6 +655,16 @@ class ResellersMixin:
             return {"ok": False, "reason": "race"}
         try:
             current = self.get_agent_tier(req["user_id"])
+            tier = self.get_reseller_tier(req["tier_code"])
+            fee = int((tier["membership_fee_toman"] if tier else 0) or 0)
+            if current and current != req["tier_code"] and fee:
+                with self._get_conn() as conn:
+                    row = conn.execute("SELECT referral_credit FROM users WHERE telegram_id=?", (req["user_id"],)).fetchone()
+                balance = int((row["referral_credit"] if row else 0) or 0)
+                if balance < fee:
+                    with self._get_conn() as conn:
+                        conn.execute("UPDATE reseller_tier_requests SET status='pending', reviewed_by=NULL, updated_at=CURRENT_TIMESTAMP WHERE id=? AND status='processing'", (request_id,))
+                    return {"ok": False, "reason": "insufficient_balance", "fee": fee, "balance": balance}
             if current and current != req["tier_code"]:
                 self.switch_agent_tier(req["user_id"], req["tier_code"])
             result = self.activate_reseller_membership(req["user_id"], req["tier_code"], admin_id=admin_id, charge_fee=True)
@@ -538,12 +719,22 @@ class ResellersMixin:
 
 
     def switch_agent_tier(self, user_tg_id: int, new_code: str) -> dict:
-        current = self.get_agent_tier(user_tg_id)
+        current = self.get_agent_tier(user_tg_id) or self.get_suspended_tier(user_tg_id)
         if current is None or current == new_code:
             return {"changed": False, "previous": current}
         result = self.wipe_agent_state(user_tg_id)
         result.update(changed=True, previous=current)
         return result
+
+
+    def set_reseller_request_commission(self, request_id: int, percent: int):
+        with self._get_conn() as conn:
+            conn.execute("UPDATE reseller_requests SET commission_percent=? WHERE id=?", (percent, request_id))
+
+
+    def set_reseller_request_discount(self, request_id: int, percent: int):
+        with self._get_conn() as conn:
+            conn.execute("UPDATE reseller_requests SET discount_percent=? WHERE id=?", (percent, request_id))
 
 
     def reject_tier_request(self, request_id: int, admin_id: int, reason: str = None) -> bool:
@@ -555,11 +746,15 @@ class ResellersMixin:
             ).rowcount > 0
 
 
-    def get_reseller_fixed_products(self):
+    def get_reseller_fixed_products(self, tier_code: str = None):
         """محصولات مجاز برای مدل تامین «محصول آماده» در فرم درخواست نمایندگی
         (بند ۶ اسپک)؛ اگر ادمین لیستی انتخاب نکرده باشد (تنظیم خالی)، همه‌ی محصولات فعال برگردانده می‌شوند."""
         raw = (self.get_setting("reseller_fixed_product_ids", "") or "").strip()
         products = [p for p in self.get_all_products() if p["is_active"] and p["is_auto_provision"]]
+        tier = self.get_reseller_tier(tier_code) if tier_code else None
+        if tier and tier["allowed_product_ids"]:
+            tier_ids = {int(x) for x in tier["allowed_product_ids"].split(",") if x.strip().isdigit()}
+            products = [p for p in products if p["id"] in tier_ids]
         if not raw:
             return products
         allowed_ids = {int(x) for x in raw.split(",") if x.strip().isdigit()}
@@ -708,9 +903,14 @@ class ResellersMixin:
                 "SELECT * FROM commission_reseller_requests WHERE id=?", (request_id,)
             ).fetchone()
         if row:
-            self.switch_agent_tier(row["user_id"], "bronze")
+            candidates = [t["code"] for t in self.list_reseller_tiers(True)
+                          if t["cap_commission"] and t["model"] not in self.RESELLER_SUPPLY_MODELS]
+            code = "bronze" if "bronze" in candidates else next(iter(candidates), None)
+            if code:
+                self.switch_agent_tier(row["user_id"], code)
             self.enable_inline_reseller(row["user_id"], int(percent))
-            self.set_user_reseller_tier(row["user_id"], "bronze")
+            if code:
+                self.set_user_reseller_tier(row["user_id"], code)
         return row
 
 
@@ -1180,6 +1380,8 @@ class ResellersMixin:
                 "UPDATE users SET is_reseller=? WHERE telegram_id=?", (1 if enabled else 0, user_tg_id)
             )
             if enabled:
+                self._resume_reseller_bots(conn, user_tg_id)
+                conn.execute("UPDATE users SET reseller_expires_at=NULL, reseller_reminder_sent='' WHERE telegram_id=?", (user_tg_id,))
                 conn.execute("UPDATE users SET reseller_tier=NULL WHERE telegram_id=?", (user_tg_id,))
 
 
@@ -1196,6 +1398,7 @@ class ResellersMixin:
         """نماینده‌ی دارای سطح (مثلاً VIP) را به «نماینده‌ی کامل» تبدیل می‌کند: سطح و انقضای عضویت
         پاک می‌شود (دیگر منقضی/تنزل نمی‌شود)، فلگ نمایندگی روشن می‌ماند؛ اعتبار و پنل اختصاصی دست‌نخورده می‌ماند."""
         with self._get_conn() as conn:
+            self._resume_reseller_bots(conn, user_tg_id)
             cur = conn.execute(
                 "UPDATE users SET reseller_tier=NULL, reseller_expires_at=NULL, reseller_reminder_sent='', "
                 "is_reseller=1 WHERE telegram_id=?", (user_tg_id,),
@@ -1701,6 +1904,10 @@ class ResellersMixin:
         )
         req = self.get_reseller_request(request_id)
         if req and req["tier_code"]:
-            self.set_user_reseller_tier(owner_telegram_id, req["tier_code"])
+            tier = self.get_reseller_tier(req["tier_code"])
+            discount = req["discount_percent"] if tier and tier["personal_discount"] else None
+            self.set_user_reseller_tier(owner_telegram_id, req["tier_code"], discount)
+            if tier and tier["cap_commission"] and req["commission_percent"]:
+                self.set_inline_reseller_commission_percent(owner_telegram_id, int(req["commission_percent"]))
 #‍​‌‌​​​‌‌​‌‌​​‌​‌​‌‌​‌‌​​​‌‌​​‌​‌​‌‌​‌‌‌​​‌‌​‌‌‌‌​‌‌‌​​‌​‍
 # 		   		 		  	 	 		 		   		  	 	 		 			  		 				 			  	 

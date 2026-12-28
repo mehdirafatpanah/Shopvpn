@@ -625,11 +625,11 @@ class PanelsMixin:
 
 
     def get_reseller_panel(self, user_tg_id: int):
-        """پنلی که این نماینده باید رویش کانفیگ بسازد: اول پنل اختصاصی‌اش، وگرنه
-        اولین پنل فعالی که برای «نمایندگی» علامت خورده."""
+        """پنلی که این نماینده باید رویش کانفیگ بسازد: اول پنل اختصاصی‌اش، بعد
+        default_panel_id سطح فعالش، وگرنه اولین پنل فعالی که برای «نمایندگی» علامت خورده."""
         with self._get_conn() as conn:
             row = conn.execute(
-                "SELECT reseller_panel_id FROM users WHERE telegram_id=?", (user_tg_id,)
+                "SELECT reseller_panel_id, reseller_tier FROM users WHERE telegram_id=?", (user_tg_id,)
             ).fetchone()
             panel_id = row["reseller_panel_id"] if row else None
             if panel_id:
@@ -638,6 +638,19 @@ class PanelsMixin:
                 ).fetchone()
                 if server:
                     return server
+            tier_code = row["reseller_tier"] if row else None
+            if tier_code:
+                tier = conn.execute(
+                    "SELECT default_panel_id FROM reseller_tiers WHERE code=? AND is_enabled=1",
+                    (tier_code,),
+                ).fetchone()
+                if tier and tier["default_panel_id"]:
+                    server = conn.execute(
+                        "SELECT * FROM panel_servers WHERE id=? AND is_active=1",
+                        (tier["default_panel_id"],),
+                    ).fetchone()
+                    if server:
+                        return server
         return self.get_panel_server_for_usage("reseller")
 
     # -----------------------------------------------------------------------

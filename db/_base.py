@@ -1554,6 +1554,17 @@ class DatabaseBase:
                 CREATE INDEX IF NOT EXISTS idx_reseller_requests_user ON reseller_requests(user_id);
                 CREATE INDEX IF NOT EXISTS idx_reseller_requests_status ON reseller_requests(status);
 
+                CREATE TABLE IF NOT EXISTS membership_events (
+                    id INTEGER PRIMARY KEY, uid INTEGER NOT NULL, tier TEXT NOT NULL,
+                    action TEXT NOT NULL, actor TEXT NOT NULL, note TEXT NOT NULL DEFAULT '',
+                    amount INTEGER NOT NULL DEFAULT 0, days INTEGER NOT NULL DEFAULT 0,
+                    expiry TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP
+                );
+                CREATE INDEX IF NOT EXISTS membership_history ON membership_events(uid,id);
+                CREATE TABLE IF NOT EXISTS membership_stops (
+                    uid INTEGER PRIMARY KEY, bots TEXT NOT NULL, expiry TEXT,
+                    supply INTEGER, commission INTEGER, paused_at TEXT
+                );
                 CREATE TABLE IF NOT EXISTS reseller_product_credit (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     reseller_id INTEGER NOT NULL,
@@ -1621,7 +1632,15 @@ class DatabaseBase:
                     has_miniapp INTEGER NOT NULL DEFAULT 0,
                     has_web_panel INTEGER NOT NULL DEFAULT 0,
                     has_dedicated_bot INTEGER NOT NULL DEFAULT 0,
-                    auto_approve INTEGER NOT NULL DEFAULT 0
+                    auto_approve INTEGER NOT NULL DEFAULT 0,
+                    cap_commission INTEGER,
+                    cap_discount INTEGER,
+                    personal_discount INTEGER,
+                    panel_analytics INTEGER,
+                    panel_discounts INTEGER,
+                    accepts_new INTEGER,
+                    allowed_product_ids TEXT,
+                    default_panel_id INTEGER
                 );
 
                 CREATE TABLE IF NOT EXISTS reseller_tier_qty_discounts (
@@ -1919,7 +1938,7 @@ class DatabaseBase:
         "custom_config_product_pricing_tiers", "custom_configs",
         "custom_config_history", "location_change_log", "bulk_gift_jobs", "bulk_gift_items", "bulk_batches", "bulk_batch_items", "price_change_log", "lottery_log", "reseller_credit_log", "wallet_transactions", "wallet_tx_label", "coin_batches", "coin_wallet_credits", "reseller_requests",
         "reseller_product_credit", "reseller_inline_commission_log", "reseller_tiers",
-        "reseller_tier_qty_discounts", "reseller_tier_requests",
+        "reseller_tier_qty_discounts", "reseller_tier_requests", "membership_events", "membership_stops",
         "payment_webhook_logs", "web_push_subscriptions", "temp_messages", "broadcast_pins", "order_surveys", "channel_posts", "channel_post_clicks",
         "referral_fraud_flags",
         "settings",
@@ -2049,6 +2068,10 @@ class DatabaseBase:
         conn.execute("CREATE TABLE IF NOT EXISTS node_subscriptions (id INTEGER PRIMARY KEY AUTOINCREMENT, token TEXT UNIQUE, user_id INTEGER NOT NULL, order_id INTEGER, product_id INTEGER, quota_pool_id INTEGER, display_name TEXT NOT NULL DEFAULT '', volume_gb REAL NOT NULL DEFAULT 0, duration_days REAL NOT NULL DEFAULT 0, expires_at TEXT, status TEXT NOT NULL DEFAULT 'active', created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_node_subscriptions_user ON node_subscriptions(user_id,status)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_node_subscriptions_pool ON node_subscriptions(quota_pool_id)")
+
+        for _column, _ddl in (("name_template", "TEXT NOT NULL DEFAULT ''"), ("name_start", "INTEGER NOT NULL DEFAULT 1")):
+            if self._column_exists(conn, "bulk_batches", "id") and not self._column_exists(conn, "bulk_batches", _column):
+                conn.execute(f"ALTER TABLE bulk_batches ADD COLUMN {_column} {_ddl}")
 
         # Additive migration for unified quota counter epochs. Older DBs stored
         # only the provider's raw used_bytes, which could move backwards after a panel reset.
@@ -2338,6 +2361,14 @@ class DatabaseBase:
             ("reseller_tiers", "membership_fee_toman", "INTEGER NOT NULL DEFAULT 0"),
             ("reseller_tiers", "duration_days", "INTEGER"),
             ("reseller_tiers", "credit_limit_toman", "INTEGER NOT NULL DEFAULT 0"),
+            ("reseller_tiers", "cap_commission", "INTEGER"),
+            ("reseller_tiers", "cap_discount", "INTEGER"),
+            ("reseller_tiers", "personal_discount", "INTEGER"),
+            ("reseller_tiers", "panel_analytics", "INTEGER"),
+            ("reseller_tiers", "panel_discounts", "INTEGER"),
+            ("reseller_tiers", "accepts_new", "INTEGER"),
+            ("reseller_tiers", "allowed_product_ids", "TEXT"),
+            ("reseller_tiers", "default_panel_id", "INTEGER"),
             ("orders", "tier_discount_amount", "INTEGER DEFAULT 0"),
             ("reseller_requests", "request_text", "TEXT"),
             ("reseller_requests", "status", "TEXT DEFAULT 'pending_review'"),

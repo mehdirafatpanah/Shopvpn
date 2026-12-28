@@ -94,10 +94,10 @@ class CatalogMixin:
         },
     )
 
-    RESELLER_TIER_TEXT_FIELDS = ("title", "icon", "summary", "description")
-    RESELLER_TIER_FLAG_FIELDS = ("is_enabled", "has_miniapp", "has_web_panel", "has_dedicated_bot", "auto_approve")
-    RESELLER_TIER_INT_FIELDS = ("sort_order", "commission_min", "commission_max", "permanent_discount_percent", "min_qty", "min_volume_gb", "membership_fee_toman", "duration_days", "credit_limit_toman")
-    RESELLER_TIER_NULLABLE_FIELDS = ("commission_min", "commission_max", "permanent_discount_percent", "min_qty", "min_volume_gb", "duration_days")
+    RESELLER_TIER_TEXT_FIELDS = ("title", "icon", "summary", "description", "allowed_product_ids")
+    RESELLER_TIER_FLAG_FIELDS = ("is_enabled", "accepts_new", "has_miniapp", "has_web_panel", "has_dedicated_bot", "auto_approve", "cap_commission", "cap_discount", "personal_discount", "panel_analytics", "panel_discounts")
+    RESELLER_TIER_INT_FIELDS = ("sort_order", "commission_min", "commission_max", "permanent_discount_percent", "min_qty", "min_volume_gb", "membership_fee_toman", "duration_days", "credit_limit_toman", "default_panel_id")
+    RESELLER_TIER_NULLABLE_FIELDS = ("commission_min", "commission_max", "permanent_discount_percent", "min_qty", "min_volume_gb", "duration_days", "default_panel_id")
     RESELLER_TIER_PERCENT_FIELDS = ("commission_min", "commission_max", "permanent_discount_percent")
 
 

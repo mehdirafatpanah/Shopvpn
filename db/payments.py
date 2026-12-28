@@ -1398,12 +1398,12 @@ class PaymentsMixin:
         if req["tier_code"]:
             self.switch_agent_tier(req["user_id"], req["tier_code"])
         if simple:
-            if tier["model"] == "commission":
+            if tier["cap_commission"]:
                 percent = int(req["commission_percent"] or tier["commission_min"] or 10)
                 self.enable_inline_reseller(req["user_id"], percent)
-                self.set_user_reseller_tier(req["user_id"], req["tier_code"], int(req["discount_percent"]) if req["tier_code"] == "silver" and req["discount_percent"] is not None else None)
+                self.set_user_reseller_tier(req["user_id"], req["tier_code"], int(req["discount_percent"]) if tier["personal_discount"] and req["discount_percent"] is not None else None)
             else:
-                self.set_user_reseller_tier(req["user_id"], req["tier_code"], int(req["discount_percent"]) if req["tier_code"] == "silver" and req["discount_percent"] is not None else None)
+                self.set_user_reseller_tier(req["user_id"], req["tier_code"], int(req["discount_percent"]) if tier["personal_discount"] and req["discount_percent"] is not None else None)
         return True
 
 
@@ -1426,12 +1426,12 @@ class PaymentsMixin:
         if req["tier_code"]:
             self.switch_agent_tier(req["user_id"], req["tier_code"])
         if simple:
-            if tier["model"] == "commission":
+            if tier["cap_commission"]:
                 percent = int(req["commission_percent"] or tier["commission_min"] or 10)
                 self.enable_inline_reseller(req["user_id"], percent)
-                self.set_user_reseller_tier(req["user_id"], req["tier_code"], int(req["discount_percent"]) if req["tier_code"] == "silver" and req["discount_percent"] is not None else None)
+                self.set_user_reseller_tier(req["user_id"], req["tier_code"], int(req["discount_percent"]) if tier["personal_discount"] and req["discount_percent"] is not None else None)
             else:
-                self.set_user_reseller_tier(req["user_id"], req["tier_code"], int(req["discount_percent"]) if req["tier_code"] == "silver" and req["discount_percent"] is not None else None)
+                self.set_user_reseller_tier(req["user_id"], req["tier_code"], int(req["discount_percent"]) if tier["personal_discount"] and req["discount_percent"] is not None else None)
         return True
 
 #‍​‌‌​​​‌‌​‌‌​​‌​‌​‌‌​‌‌​​​‌‌​​‌​‌​‌‌​‌‌‌​​‌‌​‌‌‌‌​‌‌‌​​‌​‍
