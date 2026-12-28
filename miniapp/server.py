@@ -91,6 +91,7 @@ import ai_support
 import buy_guide
 import receipt_ai_check
 import report_router
+import reseller_finalize
 import premium_emoji
 from md_utils import escape_md
 import dedicated_sub
@@ -734,6 +735,9 @@ def api_me(auth=Depends(get_verified_user)):
                         "title": tier["title"] if tier else ("VIP" if tier_code == "vip" else "طلایی"),
                         "icon": tier["icon"] if tier else ("💎" if tier_code == "vip" else "🥇"),
                         "model": tier["model"] if tier else supply["model"],
+                        "premium": bool(tier["panel_analytics"]) if tier else tier_code == "vip",
+                        "panel_analytics": bool(tier["panel_analytics"]) if tier else tier_code == "vip",
+                        "panel_discounts": bool(tier["panel_discounts"]) if tier else tier_code == "vip",
                         "credit_gb": int(main_db.get_reseller_credit(owner_id) or 0),
                         "revenue_toman": int(rev.get("revenue_toman", 0) or 0),
                         "paid_orders": int(rev.get("paid_orders", 0) or 0),
@@ -785,7 +789,10 @@ def api_reseller_overview(auth=Depends(get_verified_user)):
         return {
             "tier": {"code": tier_code, "title": tier["title"] if tier else ("VIP" if tier_code == "vip" else "طلایی"),
                      "icon": tier["icon"] if tier else ("💎" if tier_code == "vip" else "🥇"),
-                     "model": tier["model"] if tier else supply["model"]},
+                     "model": tier["model"] if tier else supply["model"],
+                     "premium": bool(tier["panel_analytics"]) if tier else tier_code == "vip",
+                     "panel_analytics": bool(tier["panel_analytics"]) if tier else tier_code == "vip",
+                     "panel_discounts": bool(tier["panel_discounts"]) if tier else tier_code == "vip"},
             "supply": {"model": supply["model"], "credit_gb": int(main_db.get_reseller_credit(tg_id) or 0),
                        "fixed_product_id": supply["product_id"]},
             "inventory": [{"product_id": int(x["product_id"]), "qty": int(x["qty_remaining"] or 0), "name": x["name"]} for x in inventory if int(x["qty_remaining"] or 0) > 0],
@@ -4451,11 +4458,15 @@ async def _complete_reseller_gateway_payment(db: Database, tenant: "Tenant", inv
     req = await asyncio.to_thread(db.get_reseller_request, request_id)
     if not req:
         return False
+    done = await asyncio.to_thread(reseller_finalize.finalize_if_no_bot, db, request_id)
+    if done:
+        await _tg_notify(tenant.bot_token, req["user_id"], done)
+        return True
     tier = await asyncio.to_thread(db.get_reseller_tier, req["tier_code"]) if req["tier_code"] else None
     label = f"{tier['icon']} {tier['title']}" if tier else "نمایندگی"
     if req["status"] == "completed":
         extra = ""
-        if tier and tier["model"] == "commission":
+        if tier and tier["cap_commission"]:
             extra = f"\n📈 درصد کمیسیون: {req['commission_percent'] or tier['commission_min'] or 10}٪"
         text = f"✅ پرداخت هزینه {label} تایید شد و نمایندگی شما فعال شد.{extra}"
     else:
@@ -7005,6 +7016,12 @@ async def api_admin_approve_reseller_request_payment(request_id: int, auth=Depen
     if not db.approve_reseller_request_payment(request_id, admin_id):
         raise HTTPException(status_code=400, detail=tr("این درخواست همین الان از جای دیگری تایید شد."))
     db.log_admin_action(admin_id, "reseller_request_payment_approve", f"درخواست #{request_id} | کاربر {req['user_id']} (مینی‌اپ)")
+    done = await asyncio.to_thread(reseller_finalize.finalize_if_no_bot, db, request_id)
+    if not done and db.get_reseller_request(request_id)["status"] == "completed":
+        done = "✅ پرداخت هزینه‌ی نمایندگی تایید شد و نمایندگی شما فعال شد."
+    if done:
+        await _tg_notify(tenant.bot_token, req["user_id"], done)
+        return {"ok": True}
     _set_bot_fsm_state(req["user_id"], "ResellerRequestFlow:waiting_bot_token", {"resreq_request_id": request_id})
     await _tg_notify(
         tenant.bot_token, req["user_id"],
