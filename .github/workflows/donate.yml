@@ -11,10 +11,17 @@ permissions:
 concurrency: shopvpn-donation-sync
 jobs:
   sync:
-    if: github.ref == 'refs/heads/main' && vars.DONATIONS_ONLY == 'yes'
     runs-on: ubuntu-latest
     timeout-minutes: 4
     steps:
+      - name: Check branch and donation setting
+        env:
+          FLAG: ${{ vars.DONATIONS_ONLY }}
+        run: |
+          echo "Ref: $GITHUB_REF"
+          [[ "$GITHUB_REF" == refs/heads/main ]] || { echo '::error::Select main'; exit 1; }
+          [[ -n "$FLAG" ]] || { echo '::error::DONATIONS_ONLY missing or empty'; exit 1; }
+          [[ "$FLAG" == yes ]] || { echo '::error::DONATIONS_ONLY must be exactly yes (no spaces)'; exit 1; }
       - uses: actions/checkout@v4
       - run: python3 -I donate_sync.py
         env:
