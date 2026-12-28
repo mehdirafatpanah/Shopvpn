@@ -49,7 +49,7 @@ class FakePanel:
             raise PanelError("boom")
         self.created.append((username, volume_gb))
         return types.SimpleNamespace(username=username,
-                                     subscription_url=f"https://{self.name}.example.com/sub/{username}")
+                                     subscription_url=f"https://{self.name}.example.com/sub/{username}", raw={})
 
     async def delete_user(self, username):
         self.deleted.append(username)
@@ -148,6 +148,7 @@ class MultiTargetTests(unittest.TestCase):
         self.assertEqual(int(pool["limit_bytes"]), 10 * 1024 ** 3)
         for sid in ids:
             self.assertEqual(fakes[sid].created[0][1], 0)
+        self.assertEqual(len({fakes[sid].created[0][0] for sid in ids}), 1)
 
     def test_failure_rolls_everything_back(self):
         db, ids, fakes, product = make_world(fail_last=True)

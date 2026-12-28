@@ -59,9 +59,7 @@ The project is designed for real-world operation, with wallets, referrals, disco
 
 - 📢 **Project:** [@celenorbot](https://t.me/celenorbot)
 - 👤 **Author:** [@celenor](https://t.me/celenor)
-- 💎 **Donation addresses:**
-  - `USDT-BNB (BEP20):` `0x2850B81d6605e3A9880F113c0250c4340e5887B0`
-  - `USDT-TRX (TRC20):` `TNEj4RYrzxteaJYxu9i2BMYm47xoB5oixM`
+- 💎 **Donations:** NOWPayments only via the admin donation page.
 
 ### ⚡ Quick Summary
 

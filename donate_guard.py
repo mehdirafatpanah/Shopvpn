@@ -13,22 +13,15 @@ import donate
 logger = logging.getLogger(__name__)
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
-ADDRESSES = (
-    "0x2850B81d6605e3A9880F113c0250c4340e5887B0",
-    "TNEj4RYrzxteaJYxu9i2BMYm47xoB5oixM",
-)
-NOTICE_ADDRESSES = (
-    "0x3c026D27DEbE24d659d6dDcF074b3063Fd47bc63",
-    "TBm712Gdcbfp3Tkv1CpNgfwUfKuFNn8iWE",
-)
-SOURCE = "raw.githubusercontent.com/mehdirafatpanah/Shopvpn/"
+SOURCE = 'https://raw.githubusercontent.com/mehdirafatpanah/Shopvpn/main/donate.json'
 MARKERS = {
     "keyboards.py": 'callback_data="adm_donate"',
     "handlers_admin.py": "admin_donate.register(",
     "admin_donate.py": "donate.status(",
-    "admin_panel/server.py": '"/api/donate"',
+    "donate.py": "nowpayments",
+    "donate_sync.py": '"finished"',
     "admin_panel/static/app.js": "  initDonateFab();",
-    "miniapp/server.py": '"/api/admin/donate"',
+    ".github/workflows/donate.yml": "donate_sync.py",
     "miniapp/static/app.js": "  initDonateFab();",
     # خود نقاط اجرای چک هم بررسی می‌شوند
     "main.py": "asyncio.create_task(donate_guard.watch(",
@@ -40,9 +33,7 @@ MARKERS = {
 
 def check(base_dir: str = BASE_DIR) -> list:
     problems = []
-    if tuple(a.get("address") for a in donate.ADDRESSES) != ADDRESSES:
-        problems.append("donate.py: addresses")
-    if not donate.REMOTE_URLS or SOURCE not in donate.REMOTE_URLS[0]:
+    if donate.REMOTE_URLS != (SOURCE,):
         problems.append("donate.py: data source")
     for name, marker in MARKERS.items():
         try:
@@ -52,15 +43,15 @@ def check(base_dir: str = BASE_DIR) -> list:
             found = False
         if not found:
             problems.append(name)
-    for name in ("NOTICE", "README.md", "README.fa.md"):
+    for name, marker in [('NOTICE','NOWPayments'), ('README.md','NOWPayments'), ('README.fa.md','NOWPayments'),
+                         ('admin_panel/server.py','"/api/donate"'), ('miniapp/server.py','"/api/admin/donate"'),
+                         ('donate_sync.py','api.nowpayments.io')]:
         try:
             with open(os.path.join(base_dir, name), encoding="utf-8") as fh:
                 text = fh.read()
         except OSError:
             text = ""
-        # NOTICE جفت آدرس مخصوص خودش را دارد
-        expected = NOTICE_ADDRESSES if name == "NOTICE" else ADDRESSES
-        if not all(a in text for a in expected):
+        if marker not in text:
             problems.append(name)
     return problems
 

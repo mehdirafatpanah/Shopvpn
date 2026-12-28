@@ -163,6 +163,10 @@ def _menu_items(db, is_admin: bool, is_reseller: bool, is_main_bot: bool, show_r
     def item_reseller_tiers():
         if not tiers_menu_on or not (show_reseller_request or show_commission_reseller_request):
             return None
+        if settings.get("reseller_request_enabled", "1") != "1":
+            return None
+        if not any(is_main_bot or not t["has_dedicated_bot"] for t in db.list_reseller_tiers(open_only=True)):
+            return None
         return (settings.get("btn_reseller_tiers", "🤝 نمایندگی"), settings.get("btn_reseller_tiers_style", "primary"))
 
     def item_reseller_request():
@@ -5388,7 +5392,7 @@ def panel_server_view_kb(server) -> InlineKeyboardMarkup:
     proxy_text = f"🧦 پروکسی ساکس: {'فعال' if server['socks_proxy'] else 'خاموش'}"
     if server["panel_type"] == "wui":
         _zip_on = bool(int((server["wui_send_zip"] if "wui_send_zip" in server.keys() else 0) or 0))
-        rows.append([InlineKeyboardButton(text=tr(f"📦 ارسال فایل ZIP: {'🟢 روشن' if _zip_on else '🔴 خاموش (فقط لینک‌ها)'}"), callback_data=f"adm_panel_server_flag:zip:{server['id']}")])
+        rows.append([InlineKeyboardButton(text=tr(f"📦 ارسال فایل ZIP: {'🟢 روشن' if _zip_on else '🔴 خاموش (لینک و QR)'}"), callback_data=f"adm_panel_server_flag:zip:{server['id']}")])
     rows += [
         [InlineKeyboardButton(text=proxy_text, callback_data=f"adm_panel_server_socks:{server['id']}")],
         [InlineKeyboardButton(text=custom_text, callback_data=f"adm_panel_server_usage:custom:{server['id']}")],

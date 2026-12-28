@@ -1,4 +1,5 @@
 # -*- coding: utf-8 -*-
+# Modified by OpenAI Codex on 2026-12-27. W-UI QR delivery is independent of the ZIP setting.
 """
 افزونه‌های تحویل سفارش (مستقل از aiogram؛ هم بات و هم پنل وب/مینی‌اپ از آن استفاده می‌کنند):
 
@@ -6,7 +7,7 @@
 ۲) فایل‌های WireGuard / AmneziaWG / OpenVPN سرویس تحویل‌شده
    - فایل حساب‌های نودهای SSH/Linux Agent  (dedicated_sub.wg_files_for_config / ovpn_files_for_config)
    - در W-UI فقط آرشیو معتبر پنل با اجازهٔ صریح مدیر ارسال می‌شود.
-   - وقتی گزینهٔ ZIP خاموش است، فقط پیام تحویل و لینک‌ها ارسال می‌شوند.
+   - وقتی گزینهٔ ZIP خاموش است، پیام تحویل، لینک‌ها و QR همچنان ارسال می‌شوند.
 
 هیچ‌کدام از توابع این ماژول استثنا بالا نمی‌دهند: تحویل اصلی سفارش نباید به‌خاطر این افزونه‌ها خراب شود.
 """
@@ -151,24 +152,35 @@ def rebuild_zip(raw: bytes) -> bytes:
     return out.getvalue() if seen else b""
 
 
-def owner_links_for_files(db, order_id, links) -> list:
-    """لینک اصلی سرویس‌های W-UI که با لینک‌های جدا تحویل شده‌اند، تا فایل‌هایشان جا نماند."""
-    if db is None or not order_id:
+def delivery_file_targets(db, order_id, links, user_id):
+    """Resolve services once per recipient, including per-user links on resends."""
+    if not vpn_files_enabled(db):
         return []
+    targets = {}
     try:
-        delivered = {dedicated_sub.upstream_for_link(db, link) for link in links}
+        upstreams = [(link, dedicated_sub.upstream_for_link(db, link)) for link in links]
         with db._get_conn() as conn:
-            rows = conn.execute(
-                "SELECT cc.subscription_url FROM custom_configs cc "
-                "JOIN panel_servers ps ON ps.id=cc.panel_server_id "
-                "WHERE cc.order_id=? AND LOWER(ps.panel_type)='wui' ORDER BY cc.id",
-                (int(order_id),),
-            ).fetchall()
-        return [r["subscription_url"] for r in rows
-                if r["subscription_url"] and r["subscription_url"] not in delivered]
+            for link, url in upstreams:
+                row = conn.execute(
+                    "SELECT * FROM custom_configs WHERE user_id=? AND (subscription_url=? OR id IN "
+                    "(SELECT config_id FROM sub_user_links WHERE upstream_url=?)) "
+                    "ORDER BY CASE WHEN order_id=? THEN 0 ELSE 1 END, id DESC LIMIT 1",
+                    (user_id, url, url, order_id),
+                ).fetchone()
+                if row is not None:
+                    targets[row['id']] = (link, row)
+            # Older orders may predate sub_user_links.
+            if order_id:
+                for row in conn.execute(
+                    "SELECT cc.* FROM custom_configs cc JOIN panel_servers ps ON ps.id=cc.panel_server_id "
+                    "WHERE cc.order_id=? AND cc.user_id=? AND lower(ps.panel_type)='wui' ORDER BY cc.id",
+                    (order_id, user_id),
+                ):
+                    if row['subscription_url']:
+                        targets.setdefault(row['id'], (row['subscription_url'], row))
     except Exception:
-        logger.debug("پیدا کردن لینک اصلی برای فایل‌ها ناموفق بود.", exc_info=True)
-        return []
+        logger.warning('Could not resolve delivery files', exc_info=True)
+    return list(targets.values())
 
 
 def _live_wui_zip(db, server_id) -> bool:
@@ -223,24 +235,6 @@ def _config_for_files(db, link, order_id):
     return match if match is not None else cc
 
 
-def wui_links_only(db, link, order_id=None):
-    """Match both regular subscriptions and per-user links for text-only delivery."""
-    if db is None:
-        return False
-    try:
-        cc = _config_for_files(db, link, order_id)
-        if cc is None:
-            user = db.ds_user_link_by_upstream(dedicated_sub.upstream_for_link(db, link))
-            cc = db.ds_get_config(user["config_id"]) if user is not None else None
-        sid = _row_get(cc, "panel_server_id")
-        panel = db.get_panel_server(int(sid)) if sid else None
-        return (str(_row_get(panel, "panel_type", "")).lower() == "wui"
-                and not _live_wui_zip(db, sid))
-    except Exception:
-        logger.debug("Could not identify W-UI link for delivery", exc_info=True)
-        return False
-
-
 async def _wui_documents(db, cc, server):
     """A W-UI service may add one ZIP or no attachment. Never send loose files."""
     sid = int(cc["panel_server_id"])
@@ -267,13 +261,13 @@ async def _wui_documents(db, cc, server):
              "is_zip": True, "wui_panel_id": sid}]
 
 
-async def collect_vpn_files(db, link: str, order_id=None) -> list:
+async def collect_vpn_files(db, link: str, order_id=None, *, service=None) -> list:
     """فایل‌های WireGuard/OpenVPN سرویسی که این لینک اشتراک به آن تعلق دارد.
     خروجی: [{"filename", "content" (bytes), "label"}]؛ در هر خطا لیست خالی یا ناقص (هرگز استثنا)."""
     if db is None or not link or not vpn_files_enabled(db):
         return []
     try:
-        cc = await asyncio.to_thread(_config_for_files, db, link, order_id)
+        cc = service if service is not None else await asyncio.to_thread(_config_for_files, db, link, order_id)
     except Exception:
         logger.debug("پیدا کردن سرویس برای فایل‌های VPN ناموفق بود.", exc_info=True)
         return []

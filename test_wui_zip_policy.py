@@ -90,8 +90,7 @@ class ZipPolicyTests(base.DbCase):
                     patch.object(web_delivery, "prepare_delivery", new=AsyncMock(return_value=("ok", []))), \
                     patch.object(web_delivery, "prepare_group_delivery", new=AsyncMock(return_value=("ok", []))), \
                     patch.object(web_delivery, "qr_bytes_with_fallback", new=AsyncMock(return_value=None)), \
-                    patch.object(bot_delivery, "notify_delivered_subscription", new=AsyncMock()), \
-                    patch.object(delivery_extras, "owner_links_for_files", return_value=[self.owner] if grouped else []):
+                    patch.object(bot_delivery, "notify_delivered_subscription", new=AsyncMock()):
                 await web_delivery.deliver_config_to_user_web(1, "plan", self.urls if grouped else [self.owner], db=self.db)
                 self.assertEqual([c.args[3] for c in doc.await_args_list], [])
 
@@ -149,7 +148,65 @@ class ZipPolicyTests(base.DbCase):
                              ["buyer-configs.zip"] if on else [])
             self.assertIs((await admin.api_panel_server_advanced(self.panel, admin={"id": 1}))["wui_send_zip"], on)
 
-    async def test_off_keeps_only_delivery_text_and_links_in_both_flows(self):
+    async def test_single_and_grouped_zip_with_and_without_order(self):
+        with self.db._get_conn() as conn:
+            conn.execute('UPDATE custom_configs SET order_id=12 WHERE id=?', (self.cid,))
+        self.assertFalse(delivery_extras.delivery_file_targets(self.db, 12, self.urls, 2))
+        for enabled in (1, 0):
+            self.db.update_panel_server(self.panel, wui_send_zip=enabled)
+            for links in ([self.owner], self.urls[:1], self.urls):
+                for order in (None, 12):
+                    bot = MagicMock(token='123:test', send_message=AsyncMock(), send_photo=AsyncMock(), send_document=AsyncMock())
+                    with patch.object(bot_delivery, 'notify_delivered_subscription', new=AsyncMock()), \
+                            patch.object(bot_delivery, 'prepare_delivery', new=AsyncMock(return_value=('ok', []))), \
+                            patch.object(web_delivery, 'prepare_delivery', new=AsyncMock(return_value=('ok', []))), \
+                            patch.object(bot_delivery, 'prepare_group_delivery', new=AsyncMock(return_value=('ok', []))), \
+                            patch.object(web_delivery, 'prepare_group_delivery', new=AsyncMock(return_value=('ok', []))), \
+                            patch.object(bot_delivery, 'qr_bytes_with_fallback', new=AsyncMock(return_value=b'qr')), \
+                            patch.object(web_delivery, 'qr_bytes_with_fallback', new=AsyncMock(return_value=b'qr')), \
+                            patch.object(web_delivery, 'tg_send', new=AsyncMock(return_value=True)), \
+                            patch.object(web_delivery, 'tg_send_photo', new=AsyncMock(return_value=True)) as photo, \
+                            patch.object(web_delivery, 'tg_send_doc', new=AsyncMock()) as doc:
+                        await bot_delivery.deliver_config_to_user(bot, 1, 'plan', links, order_id=order, db=self.db)
+                        await web_delivery.deliver_config_to_user_web(1, 'plan', links, order_id=order, db=self.db)
+                    expected = ['buyer-configs.zip'] if enabled else []
+                    self.assertEqual([c.args[1].filename for c in bot.send_document.await_args_list], expected)
+                    self.assertEqual([c.args[3] for c in doc.await_args_list], expected)
+                    self.assertEqual(bot.send_photo.await_count, len(links))
+                    self.assertEqual(photo.await_count, len(links))
+        self.provider.get_config_files.assert_not_awaited()
+
+    async def test_active_service_numbered_links_refresh_offline_and_overflow(self):
+        import handlers_user as hu
+        from types import SimpleNamespace
+        with self.db._get_conn() as conn:
+            conn.execute('UPDATE custom_configs SET user_limit=2 WHERE id=?', (self.cid,))
+        router = hu.create_user_router(self.db)
+        callbacks = {h.callback.__name__: h.callback for h in router.callback_query.handlers}
+        call = MagicMock(data=f'mo_view:x{self.cid}', answer=AsyncMock())
+        call.from_user.id = 1
+        call.message.edit_text = AsyncMock()
+        call.message.answer = AsyncMock()
+        urls = [url + '/new' for url in self.urls]
+        def result(values):
+            return SimpleNamespace(subscription_url=self.owner, raw={'user_subscriptions': [
+                {'subscription_url': url} for url in values]})
+        provider = MagicMock(get_user_usage=AsyncMock(side_effect=TimeoutError()))
+        provider.get_user = AsyncMock(side_effect=[result(urls), TimeoutError(), result([u + 'x'*125 for u in [f'https://p.invalid/{i}/' for i in range(50)]])])
+        with patch.object(hu, 'get_provider', return_value=provider), patch.object(hu, 'fetch_sub_info', new=AsyncMock(return_value=None)):
+            for name in ('cb_my_orders_view', 'cb_my_orders_refresh'):
+                await callbacks[name](call)
+                text = call.message.edit_text.await_args.args[0]
+                for n, url in enumerate(urls, 1):
+                    self.assertIn(f'کاربر {n}:\n`{url}`', text)
+                self.assertNotIn(self.owner, text)
+            await callbacks['cb_my_orders_view'](call)
+            chunks = [c.args[0] for c in call.message.answer.await_args_list]
+            self.assertGreater(len(chunks), 1)
+            self.assertTrue(all(len(s) <= 3800 for s in chunks))
+            self.assertEqual(''.join(chunks).count('<code>'), 50)
+
+    async def test_off_keeps_delivery_text_links_and_qr_without_documents(self):
         self.off()
         self.db.set_setting("delivery_message_template_wui", "CUSTOM {subscription_link}" + "\n" + bot_delivery._FILE_NOTICE)
         with self.db._get_conn() as conn:
@@ -167,17 +224,23 @@ class ZipPolicyTests(base.DbCase):
                     patch.object(bot_delivery, "qr_bytes_with_fallback", new=AsyncMock(return_value=b"qr")), \
                     patch.object(web_delivery, "qr_bytes_with_fallback", new=AsyncMock(return_value=b"qr")), \
                     patch.object(web_delivery, "tg_send", new=AsyncMock(return_value=True)) as msg, \
-                    patch.object(web_delivery, "tg_send_photo", new=AsyncMock()) as photo, \
+                    patch.object(web_delivery, "tg_send_photo", new=AsyncMock(return_value=True)) as photo, \
                     patch.object(web_delivery, "tg_send_doc", new=AsyncMock()) as doc:
                 await bot_delivery.deliver_config_to_user(bot, 1, "plan", links, order_id=12, db=self.db)
                 await web_delivery.deliver_config_to_user_web(1, "plan", links, order_id=12, db=self.db)
             bot.send_document.assert_not_awaited()
-            expected = len(links) if len(links) > 1 else 0
+            expected = len(links)
             self.assertEqual(bot.send_photo.await_count, expected)
             doc.assert_not_awaited()
             self.assertEqual(photo.await_count, expected)
-            for calls, offset in ((bot.send_message.await_args_list, 1), (msg.await_args_list, 2)):
-                text = "\n".join(str(c.args[offset]) for c in calls)
+            # For a single link, the delivery text is the QR caption. For a group,
+            # Telegram receives a combined message followed by labelled QR photos.
+            bot_texts = [c.args[1] for c in bot.send_message.await_args_list]
+            bot_texts += [c.kwargs.get("caption", "") for c in bot.send_photo.await_args_list]
+            web_texts = [c.args[2] for c in msg.await_args_list]
+            web_texts += [c.args[4] if len(c.args) > 4 else "" for c in photo.await_args_list]
+            for texts in (bot_texts, web_texts):
+                text = "\n".join(texts)
                 self.assertIn("CUSTOM", text)
                 for link in links:
                     self.assertIn(link, text)

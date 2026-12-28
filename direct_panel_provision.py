@@ -21,6 +21,7 @@ from user_limit import order_user_limit, provider_kwargs
 from panel_capabilities import product_capabilities, USER_LIMIT
 from ssh_uri import build_ssh_uri
 import account_naming
+from bulk_naming import forced_username
 #‍​‌‌​​​‌‌​‌‌​​‌​‌​‌‌​‌‌​​​‌‌​​‌​‌​‌‌​‌‌‌​​‌‌​‌‌‌‌​‌‌‌​​‌​‍
 
 logger = logging.getLogger(__name__)
@@ -126,7 +127,7 @@ def delivery_links(results) -> list:
         individual = item.get("user_subscription_urls") or []
         # حتی یک لینک اختصاصی هم باید بر لینک اشتراک مالک اولویت داشته باشد.
         links.extend(individual if individual else [item["subscription_url"]])
-    return links
+    return list(dict.fromkeys(links))
 
 
 async def provision_direct(db, product, quantity: int = 1, user_id: int = None, order_id: int = None) -> list:
@@ -158,9 +159,6 @@ async def provision_direct(db, product, quantity: int = 1, user_id: int = None, 
         off_message = dedicated_sub.panels_dsub_off_message(db, targets["panels"])
         if off_message:
             raise ProvisionError(off_message)
-        if (len(targets["panels"]) == 1 and len(targets["ssh"]) == 1
-                and len(_product_ssh_protocols(product)) == 1):
-            return await _provision_combined(db, product, quantity=quantity, user_id=user_id, order_id=order_id)
         logger.info("provision_direct: product=%s -> multi path (panels=%s ssh=%s protocols=%s)",
                     product["id"], targets["panels"], targets["ssh"], _product_ssh_protocols(product))
         return await _provision_multi(db, product, targets, quantity=quantity, user_id=user_id, order_id=order_id)
@@ -238,10 +236,13 @@ async def _provision_vpn(db, product, quantity: int = 1, user_id: int = None, or
     planned = []
     order = db.get_order(order_id) if order_id is not None else None
     test_prefix = (product["test_username_prefix"] if "test_username_prefix" in product.keys() else None) or None
-    naming_active = False if test_prefix else account_naming.is_active(server)
+    forced = forced_username.get()
+    naming_active = False if test_prefix or forced else account_naming.is_active(server)
     order_name = _order_config_name(order).strip()
     if order and order["config_name"] and not naming_active:
         planned = planned_usernames(order["config_name"], quantity)
+    if forced:
+        planned = planned_usernames(forced, quantity)
     extra_kwargs = provider_kwargs(provider, order_user_limit(order, product))
     built = []
 
@@ -281,7 +282,7 @@ async def _provision_vpn(db, product, quantity: int = 1, user_id: int = None, or
                     candidate = test_prefix + "".join(random.choices(string.ascii_lowercase + string.digits, k=8))
                 else:
                     candidate = _random_username(prefix)
-                if db.is_custom_username_taken(candidate):
+                if register and db.is_custom_username_taken(candidate):
                     continue
                 try:
                     result = await provider.create_user(candidate, 0 if shared_pool else volume_gb, duration_days, **extra_kwargs)
@@ -338,77 +339,6 @@ async def _provision_vpn(db, product, quantity: int = 1, user_id: int = None, or
     return built
 #‍​‌‌​​​‌‌​‌‌​​‌​‌​‌‌​‌‌​​​‌‌​​‌​‌​‌‌​‌‌‌​​‌‌​‌‌‌‌​‌‌‌​​‌​‍
 # 		   		 		  	 	 		 		   		  	 	 		 			  		 				 			  	 
-
-
-async def _provision_combined(db, product, quantity: int = 1, user_id: int = None, order_id: int = None) -> list:
-    """محصول ترکیبی VPN+SSH با سهمیه مشترک: هر دو سرویس عضو یک quota pool هستند
-    (حجم و انقضا مشترک؛ ‌quota_reconciler مصرف هر دو را جمع و در صورت اتمام هر دو را قطع می‌کند).
-    همه‌یا‌هیچ: اگر هر مرحله‌ای شکست بخورد، آنچه تا آن لحظه ساخته شده پاک می‌شود."""
-    if user_id is None:
-        raise ProvisionError("شناسه کاربر برای ساخت محصول ترکیبی VPN+SSH الزامی است.")
-    import dedicated_sub
-    if not dedicated_sub.is_enabled(db):
-        raise ProvisionError(MULTI_TARGET_NEEDS_DSUB)
-    off_message = dedicated_sub.panels_dsub_off_message(db, [product["provision_server_id"]])
-    if off_message:
-        raise ProvisionError(off_message)
-    # ابتدا SSH (شکست‌پذیرتر: نیاز به شمارنده معتبر)، بعد VPN.
-    ssh_items = await provision_ssh_direct(db, product, quantity=quantity, user_id=user_id, order_id=order_id,
-                                           allow_openvpn=True, create_node_subscription=False)
-    pool_id = ssh_items[0]["quota_pool_id"]
-
-    async def _rollback_ssh():
-        try:
-            from ssh_providers import get_ssh_provider
-            from quota_reconciler import _env_secret_resolver
-            node = next((n for n in db.list_ssh_nodes() if int(n["id"]) == int(product["provision_ssh_node_id"])), None)
-            provider = get_ssh_provider(node, secret_resolver=_env_secret_resolver)
-            for item in ssh_items:
-                try:
-                    await provider.delete_account(item["account_id"])
-                except Exception:
-                    logger.exception("combined rollback: SSH delete failed for %s", item["account_id"])
-        except Exception:
-            logger.exception("combined rollback: SSH provider unavailable")
-        db.delete_quota_pool(pool_id)
-
-    try:
-        vpn_items = await _provision_vpn(db, product, quantity=quantity, user_id=user_id,
-                                         order_id=order_id, shared_pool=True,
-                                         first_use_override=pool_first_use(db, product, [product["provision_server_id"]]))
-    except Exception:
-        await _rollback_ssh()
-        raise
-
-    try:
-        for item in vpn_items:
-            cc_id = item.get("custom_config_id")
-            if not cc_id:
-                raise ProvisionError("ثبت سرویس VPN برای اتصال به سهمیه مشترک ناموفق بود.")
-            db.attach_custom_config_to_quota_pool(pool_id, cc_id)
-        for vpn_item, ssh_item in zip(vpn_items, ssh_items):
-            db.link_ssh_account_to_config(ssh_item["account_id"], vpn_item["custom_config_id"])
-    except Exception as exc:
-        provider = get_provider(db.get_panel_server(product["provision_server_id"]))
-        for item in vpn_items:
-            try:
-                await provider.delete_user(item["username"])
-            except Exception:
-                logger.exception("combined rollback: VPN delete failed for %s", item["username"])
-            if item.get("custom_config_id"):
-                with db._get_conn() as conn:
-                    conn.execute("DELETE FROM quota_pool_members WHERE service_kind='vpn' AND service_id=?",
-                                 (f"custom_config:{int(item['custom_config_id'])}",))
-                    conn.execute("DELETE FROM custom_configs WHERE id=?", (int(item["custom_config_id"]),))
-        await _rollback_ssh()
-        if isinstance(exc, ProvisionError):
-            raise
-        raise ProvisionError(f"اتصال سرویس‌ها به سهمیه مشترک ناموفق بود: {exc}") from exc
-
-    for item in vpn_items:
-        item["quota_pool_id"] = int(pool_id)
-        item.pop("user_subscription_urls", None)
-    return vpn_items
 
 
 async def _provision_multi(db, product, targets: dict, quantity: int = 1, user_id: int = None,
@@ -494,26 +424,11 @@ async def _provision_multi_unit(db, product, panel_ids, node_ids, user_id, order
                 conn.execute("DELETE FROM node_subscriptions WHERE id=?", (int(node_sub_id),))
         db.delete_quota_pool(pool_id)
 
+    outer_name = forced_username.get()
+    shared_name = outer_name or ("" if panel_ids else _random_username(db.get_custom_config_prefix()))
     try:
         extra_target_data = db.get_product_extra_targets(int(product["id"]))
         panel_target_configs = extra_target_data.get("panel_target_configs") or {}
-        from ssh_service import node_protocols
-        wanted_protocols = _product_ssh_protocols(product)
-        nodes_by_id = {int(n["id"]): n for n in db.list_ssh_nodes(active_only=True)}
-        for node_id in node_ids:
-            node = nodes_by_id.get(int(node_id))
-            supported = node_protocols(node) if node else []
-            # هر نود فقط پروتکل‌هایی را می‌سازد که خودش دارد؛ نودِ بدون هیچ‌کدام خطا می‌دهد.
-            node_picks = [p for p in wanted_protocols if p in supported]
-            if not node_picks:
-                raise ProvisionError(f"هیچ‌یک از پروتکل‌های انتخابی محصول روی نود #{node_id} نصب نیست.")
-            logger.info("multi provision: product=%s order=%s node=%s wanted=%s supported=%s -> creating %s",
-                        product["id"], order_id, node_id, wanted_protocols, supported, node_picks)
-            for proto in node_picks:
-                ssh_items.extend(await provision_ssh_direct(
-                    db, product, quantity=1, user_id=user_id, order_id=order_id,
-                    allow_openvpn=bool(panel_ids), node_id=node_id, pool_id=pool_id, protocol=proto,
-                    first_use=first_use, node_subscription_id=node_sub_id, create_node_subscription=False))
         for index, server_id in enumerate(panel_ids):
             # هر پنل مقصد مستقل محصول را می‌گیرد؛ پنل اصلی از provision_target_config
             # و پنل‌های اضافه از product_extra_targets.target_config استفاده می‌کنند.
@@ -532,19 +447,42 @@ async def _provision_multi_unit(db, product, panel_ids, node_ids, user_id, order
                 if not primary_cc_id:
                     raise ProvisionError("ثبت سرویس اصلی برای اتصال به سهمیه مشترک ناموفق بود.")
                 db.attach_custom_config_to_quota_pool(pool_id, primary_cc_id)
-                for ssh_item in ssh_items:
-                    db.link_ssh_account_to_config(ssh_item["account_id"], primary_cc_id)
+                shared_name = built[0]["username"]
+                forced_username.set(shared_name)
             else:
                 link_id = db.add_config_panel_link(
                     primary_cc_id, server_id, built[0]["username"], built[0]["subscription_url"],
                     target_config=panel_target_configs.get(int(server_id)),
                 )
                 db.attach_quota_service(pool_id, "vpn", f"panel_link:{link_id}", node_id=server_id)
+        from ssh_service import node_protocols
+        wanted_protocols = _product_ssh_protocols(product)
+        nodes_by_id = {int(n["id"]): n for n in db.list_ssh_nodes(active_only=True)}
+        for node_id in node_ids:
+            node = nodes_by_id.get(int(node_id))
+            supported = node_protocols(node) if node else []
+            # هر نود فقط پروتکل‌هایی را می‌سازد که خودش دارد؛ نودِ بدون هیچ‌کدام خطا می‌دهد.
+            node_picks = [p for p in wanted_protocols if p in supported]
+            if not node_picks:
+                raise ProvisionError(f"هیچ‌یک از پروتکل‌های انتخابی محصول روی نود #{node_id} نصب نیست.")
+            logger.info("multi provision: product=%s order=%s node=%s wanted=%s supported=%s -> creating %s",
+                        product["id"], order_id, node_id, wanted_protocols, supported, node_picks)
+            for proto in node_picks:
+                forced_username.set(_node_username(db, node_id, shared_name, proto))
+                ssh_items.extend(await provision_ssh_direct(
+                    db, product, quantity=1, user_id=user_id, order_id=order_id,
+                    allow_openvpn=bool(panel_ids), node_id=node_id, pool_id=pool_id, protocol=proto,
+                    first_use=first_use, node_subscription_id=node_sub_id, create_node_subscription=False))
+        if primary_cc_id:
+            for ssh_item in ssh_items:
+                db.link_ssh_account_to_config(ssh_item["account_id"], primary_cc_id)
     except Exception as exc:
         await rollback()
         if isinstance(exc, ProvisionError):
             raise
         raise ProvisionError(f"ساخت محصول چندمقصدی ناموفق بود: {exc}") from exc
+    finally:
+        forced_username.set(outer_name)
 
     if not panel_ids:
         if node_sub_id:
@@ -564,6 +502,18 @@ async def _provision_multi_unit(db, product, panel_ids, node_ids, user_id, order
 
 
 FILE_PROTOCOLS = ("openvpn", "wireguard")
+
+
+def _node_username(db, node_id: int, base: str, protocol: str) -> str:
+    """Shared service name on a node; a node allows one account per name, so later protocols get a suffix."""
+    base = base.lower()
+    used = {str(a["username"]).lower() for a in db.list_ssh_accounts(node_id=int(node_id))}
+    if base[:1].isdigit():
+        base = f"u{base}"
+    base = base[:32]
+    if base not in used:
+        return base
+    return f"{base[:31 - len(protocol)]}_{protocol}"
 
 
 def _product_ssh_protocols(product) -> list:
@@ -665,6 +615,9 @@ async def provision_ssh_direct(db, product, quantity: int = 1, user_id: int = No
     requested_base = _order_config_name(order).strip().lower()
     requested_base = "".join(ch for ch in requested_base if ch in string.ascii_lowercase + string.digits + "_-").strip("_-")
     requested_base = requested_base[:12]
+    forced = forced_username.get().lower()
+    if forced and forced[0].isdigit():
+        forced = f"u{forced}"[:32]
     try:
         for item_index in range(quantity):
             result = None
@@ -672,6 +625,8 @@ async def provision_ssh_direct(db, product, quantity: int = 1, user_id: int = No
                 suffix = "".join(random.choices(string.ascii_lowercase + string.digits, k=7))
                 unit_base = requested_base if quantity == 1 else f"{requested_base[:9]}{item_index + 1}"
                 username = f"{unit_base}_{suffix}" if unit_base else "sv" + suffix
+                if forced:
+                    username = forced if attempt == 0 and quantity == 1 else f"{forced[:24]}_{suffix}"
                 try:
                     # The shared pool is the sole volume authority. A duplicate
                     # per-account cap would prevent a renewed/increased pool from

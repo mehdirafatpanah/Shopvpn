@@ -1,117 +1,74 @@
-# -*- coding: utf-8 -*-
-"""پر کردن خودکار نوار حمایت؛ فقط روی مخزن رسمی با GitHub Action اجرا می‌شود.
-
-موجودی USDT دو آدرس حمایت را از بلاک‌چین می‌خواند و «افزایش» موجودی نسبت به
-اجرای قبلی را به raised در donate.json اضافه می‌کند. برداشت از کیف پول raised را
-کم نمی‌کند. اولین اجرا فقط موجودی پایه را ثبت می‌کند. فقط کتابخانه‌ی استاندارد.
-"""
-
-import datetime
-import hashlib
-import json
-import sys
-import urllib.request
+"""Reconcile a donations-only NOWPayments account. Never publish payment details."""
+import os, json, urllib.request
+from datetime import datetime, timezone
 from decimal import Decimal
-
-from donate import ADDRESSES, LOCAL_FILE
-
-BSC_ADDRESS = ADDRESSES[0]["address"]
-TRON_ADDRESS = ADDRESSES[1]["address"]
-BSC_USDT = "0x55d398326f99059fF775485246999027B3197955"
-TRON_USDT = "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t"
-DECIMALS = {"bsc": 18, "tron": 6}
-BSC_RPCS = ("https://bsc-dataseed.bnbchain.org", "https://bsc-rpc.publicnode.com")
-TRON_API = "https://api.trongrid.io/wallet/triggerconstantcontract"
-
-_B58 = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
+from pathlib import Path
 
 
-def tron_to_hex(address: str) -> str:
-    """آدرس base58check ترون → ۲۰ بایت هگز (با بررسی checksum)."""
-    n = 0
-    for ch in address:
-        n = n * 58 + _B58.index(ch)
-    raw = n.to_bytes(25, "big")
-    body, checksum = raw[:21], raw[21:]
-    if hashlib.sha256(hashlib.sha256(body).digest()).digest()[:4] != checksum or body[0] != 0x41:
-        raise ValueError("invalid TRON address")
-    return body[1:].hex()
+def api(path, payload=None, headers=None):
+    req = urllib.request.Request('https://api.nowpayments.io/v1/'+path,
+        data=json.dumps(payload).encode() if payload else None,
+        headers={'Content-Type':'application/json', **(headers or {})})
+    with urllib.request.urlopen(req, timeout=30) as res:
+        return json.load(res, parse_float=Decimal)
 
 
-def _post(url: str, payload: dict) -> dict:
-    req = urllib.request.Request(
-        url, data=json.dumps(payload).encode(),
-        headers={"Content-Type": "application/json", "User-Agent": "shopvpn-donate-sync"},
-    )
-    with urllib.request.urlopen(req, timeout=20) as resp:
-        return json.loads(resp.read())
+def payments():
+    env=os.environ
+    if env.get('DONATIONS_ONLY') != 'yes':
+        raise RuntimeError('Confirm donations-only account first')
+    headers={'x-api-key':env['NOWPAYMENTS_API_KEY']}
+    if env.get('NP_EMAIL'):
+        token=api('auth', {'email':env['NP_EMAIL'],'password':env['NP_PASSWORD']})['token']
+        headers['Authorization']='Bearer '+token
+    count=None
+    seen=set()
+    for page in range(1000):
+        result=api(f'payment/?limit=100&page={page}&sortBy=created_at&orderBy=asc',headers=headers)
+        rows=result['data']
+        if not isinstance(rows,list): raise ValueError('Unexpected response')
+        if 'total' in result:
+            if count is None: count=int(result['total'])
+            if count!=int(result['total']): raise ValueError('List changed; retry')
+        before=len(seen)
+        for row in rows:
+            seen.add(str(row['payment_id']))
+            yield row
+        if count is not None and len(seen)==count: return
+        if not rows and count is None: return
+        if len(seen)==before: raise ValueError('Incomplete payment list')
+    raise ValueError('Pagination limit')
 
 
-def bsc_balance() -> int:
-    data = "0x70a08231" + BSC_ADDRESS[2:].lower().rjust(64, "0")  # balanceOf(address)
-    error = None
-    for rpc in BSC_RPCS:
-        try:
-            res = _post(rpc, {"jsonrpc": "2.0", "id": 1, "method": "eth_call",
-                              "params": [{"to": BSC_USDT, "data": data}, "latest"]})
-            value = res["result"]
-            if len(value) != 66:
-                raise ValueError(f"unexpected result: {value!r}")
-            return int(value, 16)
-        except Exception as exc:
-            error = exc
-    raise RuntimeError(f"BSC: {error}")
+def date(s):
+    dt=datetime.fromisoformat(s.replace('Z','+00:00'))
+    if not dt.tzinfo: raise ValueError('UTC offset required')
+    return dt
 
 
-def tron_balance() -> int:
-    res = _post(TRON_API, {
-        "owner_address": TRON_ADDRESS, "contract_address": TRON_USDT,
-        "function_selector": "balanceOf(address)",
-        "parameter": tron_to_hex(TRON_ADDRESS).rjust(64, "0"), "visible": True,
-    })
-    value = res["constant_result"][0]
-    if len(value) != 64:
-        raise ValueError(f"unexpected result: {value!r}")
-    return int(value, 16)
+def reconcile(d,rows,now):
+    key=[d['campaign_id'],d['goal']]
+    if key!=d.get('active'):
+        d.update(active=key,started=now,raised=0,updated=now)
+    start=date(d['started'])
+    amounts={}
+    for p in rows:
+        if date(p['created_at'])<start: continue
+        pid=str(p['payment_id'])
+        if not pid.isdigit(): raise ValueError('Bad payment ID')
+        value=Decimal(0)
+        if p['payment_status']=="finished":
+            if p['price_currency'].lower()!='usd': raise ValueError('Expected USD invoice')
+            value=Decimal(str(p['price_amount']))
+            if not value.is_finite() or value<=0: raise ValueError('Invalid amount')
+        if amounts.setdefault(pid,value)!=value: raise ValueError('Conflicting payment states')
+    amount=float(sum(amounts.values(),Decimal(0)))
+    if amount!=d.get('raised'): d.update(raised=amount,updated=now)
+    return d
 
 
-def apply(data: dict, balances: dict, today: str) -> bool:
-    """موجودی‌های تازه را روی data اعمال می‌کند؛ True یعنی فایل باید ذخیره شود."""
-    state = dict(data.get("balances") or {})
-    raised = Decimal(str(data.get("raised") or 0))
-    changed = False
-    for chain, current in balances.items():
-        previous = state.get(chain)
-        if previous is not None and current > int(previous):
-            raised += Decimal(current - int(previous)) / (Decimal(10) ** DECIMALS[chain])
-        if previous is None or current != int(previous):
-            state[chain] = str(current)
-            changed = True
-    if changed:
-        data["balances"] = state
-        data["raised"] = float(round(raised, 6))
-        data["updated"] = today
-    return changed
-
-
-def main() -> int:
-    balances, failed = {}, 0
-    for chain, fetch in (("bsc", bsc_balance), ("tron", tron_balance)):
-        try:
-            balances[chain] = fetch()
-        except Exception as exc:  # شبکه‌ی خراب نباید موجودی پایه را صفر کند
-            failed += 1
-            print(f"{chain}: {exc}", file=sys.stderr)
-    with open(LOCAL_FILE, encoding="utf-8") as fh:
-        data = json.load(fh)
-    today = datetime.datetime.now(datetime.timezone.utc).date().isoformat()
-    if apply(data, balances, today):
-        with open(LOCAL_FILE, "w", encoding="utf-8") as fh:
-            json.dump(data, fh, ensure_ascii=False, indent=2)
-            fh.write("\n")
-    print(f"raised={data.get('raised')} goal={data.get('goal')}")
-    return 1 if failed else 0
-
-
-if __name__ == "__main__":
-    sys.exit(main())
+if __name__=='__main__':
+    path=Path('donate.json')
+    d=json.loads(path.read_text())
+    reconcile(d,payments(),datetime.now(timezone.utc).isoformat())
+    path.write_text(json.dumps(d,ensure_ascii=False,indent=2,allow_nan=False)+'\n')

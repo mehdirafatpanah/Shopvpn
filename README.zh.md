@@ -59,9 +59,7 @@
 
 - 📢 **项目：** [@celenorbot](https://t.me/celenorbot)
 - 👤 **作者：** [@celenor](https://t.me/celenor)
-- 💎 **捐赠地址：**
-  - `USDT-BNB (BEP20):` `0x2850B81d6605e3A9880F113c0250c4340e5887B0`
-  - `USDT-TRX (TRC20):` `TNEj4RYrzxteaJYxu9i2BMYm47xoB5oixM`
+- 💎 捐赠：仅通过管理面板的 NOWPayments 页面。
 
 ### ⚡ 快速概览
 

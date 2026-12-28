@@ -17,6 +17,7 @@ import exchange_rate
 import extra_gateway_clients as clients
 import extra_gateway_registry as registry
 import report_router
+import reseller_finalize
 from config import API_BASE_URL
 
 logger = logging.getLogger("extra_gateway_payment")
@@ -276,11 +277,14 @@ async def _finalize_reseller(db, bot, invoice) -> str:
     req = await asyncio.to_thread(db.get_reseller_request, request_id)
     if not req:
         return "⚠️ درخواست نمایندگی یافت نشد."
+    done = await asyncio.to_thread(reseller_finalize.finalize_if_no_bot, db, request_id)
+    if done:
+        return done
     tier = await asyncio.to_thread(db.get_reseller_tier, req["tier_code"]) if req["tier_code"] else None
     label = f"{tier['icon']} {tier['title']}" if tier else "نمایندگی"
     if req["status"] == "completed":
         extra = ""
-        if tier and tier["model"] == "commission":
+        if tier and tier["cap_commission"]:
             extra = f"\n📈 درصد کمیسیون: {req['commission_percent'] or tier['commission_min'] or 10}٪"
         return f"✅ پرداخت هزینه {label} تایید شد و نمایندگی شما فعال شد.{extra}"
     markup = None

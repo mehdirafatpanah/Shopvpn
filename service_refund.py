@@ -228,7 +228,7 @@ async def _quote_reseller_refund(db, cc, user_tg_id: int, credit_db) -> dict:
         quote["product_id"] = int(product_id)
     else:
         supply = await asyncio.to_thread(credit_db.get_reseller_supply, user_tg_id)
-        if supply["model"] != "volume_credit":
+        if supply["model"] not in ("volume_credit", "hybrid"):
             return quote
     used = await _read_used_bytes(db, cc)
     if used is None:

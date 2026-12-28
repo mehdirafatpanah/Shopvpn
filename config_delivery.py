@@ -314,6 +314,20 @@ async def _send_individual_configs(bot: Bot, user_tg_id: int, links: list, db=No
 _USER_ORDINALS = ("اول", "دوم", "سوم", "چهارم", "پنجم", "ششم", "هفتم", "هشتم", "نهم", "دهم")
 
 
+def wui_service_links(db, config_id, subscriptions=None):
+    """Use the same numbered tokens as delivery, scoped to this service."""
+    urls = [s['subscription_url'] for s in subscriptions or [] if s.get('subscription_url')]
+    if urls:
+        db.ds_sync_user_links(config_id, urls)
+    with db._get_conn() as conn:
+        rows = conn.execute('SELECT token, upstream_url FROM sub_user_links WHERE config_id=? ORDER BY user_no',
+                            (config_id,)).fetchall()
+    if rows and dedicated_sub.link_for_config(db, config_id):
+        profile = dedicated_sub.profile_for_config(db, config_id)
+        return [dedicated_sub.link_for_token(db, row['token'], profile) for row in rows]
+    return [row['upstream_url'] for row in rows]
+
+
 def user_links_messages(links: list, L=None) -> list:
     """لینک همه‌ی کاربران در یک پیام (در صورت عبور از سقف تلگرام، چند پیام)."""
     L = L or (lambda t: t)
@@ -1004,11 +1018,11 @@ async def notify_delivered_subscription(bot_token: str, db, user_tg_id: int, pro
         logger.exception("ثبت گزارش اشتراک تحویل‌شده ناموفق بود (user=%s, order=%s)", user_tg_id, order_id)
 
 
-async def _send_vpn_files(bot: Bot, user_tg_id: int, link: str, db, order_id=None) -> None:
+async def _send_vpn_files(bot: Bot, user_tg_id: int, link: str, db, order_id=None, *, service=None) -> None:
     """فایل‌های WireGuard/OpenVPN (نودها و پنل‌هایی مثل W-UI) را به‌صورت document می‌فرستد.
     silent-fail: مشکل در این مرحله نباید تحویل اصلی سفارش را خراب کند."""
     try:
-        files = await delivery_extras.collect_vpn_files(db, link, order_id)
+        files = await delivery_extras.collect_vpn_files(db, link, order_id, service=service)
         if not files:
             return
         await bot.send_message(user_tg_id, localized("📎 فایل‌های اتصال این سرویس (WireGuard / OpenVPN):", db, user_tg_id))
@@ -1171,8 +1185,7 @@ async def deliver_config_to_user(
                 except Exception:
                     logger.warning("ارسال QR کاربر ناموفق بود.", exc_info=True)
             continue
-        links_only = await asyncio.to_thread(delivery_extras.wui_links_only, db, link, order_id) if db is not None else False
-        rich_out = {} if (not links_only and db is not None and rich_message.rich_allowed(db, user_tg_id)) else None
+        rich_out = {} if (db is not None and rich_message.rich_allowed(db, user_tg_id)) else None
         caption, extras = await prepare_delivery(link, product_name, idx, total, db=db, user_tg_id=user_tg_id, header_text=header_text, panel_type=delivery_panel_type, rich_out=rich_out)
 
         if rich_out and rich_out.get("html"):
@@ -1205,14 +1218,12 @@ async def deliver_config_to_user(
             for e_i, extra in enumerate(extras):
                 await _send_html(bot, user_tg_id, extra,
                                  reply_markup=delivery_home_markup(db, user_tg_id) if e_i == len(extras) - 1 else None)
-            if db is not None:
-                await _send_vpn_files(bot, user_tg_id, link, db, order_id)
             continue
 
         # QR هیچ‌وقت به‌خاطر کپشن قالب (HTML نامعتبر/بلند) از دست نمی‌رود: اگر تلگرام کپشن را نپذیرد،
         # عکس بدون کپشن فرستاده می‌شود و متن قالب جداگانه (با fallback متن ساده) می‌آید.
         home_markup = delivery_home_markup(db, user_tg_id)
-        qr_bytes = None if links_only else await qr_bytes_with_fallback(link, db)
+        qr_bytes = await qr_bytes_with_fallback(link, db)
         caption_sent = False
         if qr_bytes:
             try:
@@ -1232,14 +1243,13 @@ async def deliver_config_to_user(
         for e_i, extra in enumerate(extras):
             await _send_html(bot, user_tg_id, extra, reply_markup=home_markup if e_i == len(extras) - 1 else None)
 
-        if db is not None:
-            await _send_vpn_files(bot, user_tg_id, link, db, order_id)
+    targets = await asyncio.to_thread(delivery_extras.delivery_file_targets, db, order_id, links, user_tg_id)
+    for file_link, service in targets:
+        await _send_vpn_files(bot, user_tg_id, file_link, db, order_id, service=service)
 
     if db is not None and not is_test:
         await notify_delivered_subscription(bot.token, db, user_tg_id, product_name, links, final_price, order_id)
 
-    for owner_link in await asyncio.to_thread(delivery_extras.owner_links_for_files, db, order_id, links):
-        await _send_vpn_files(bot, user_tg_id, owner_link, db, order_id)
 
     if final_price is not None:
         await bot.send_message(user_tg_id, localized(build_summary_text(final_price, total), db, user_tg_id))

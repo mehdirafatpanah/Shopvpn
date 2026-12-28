@@ -26,10 +26,12 @@ async def render(language: str, force: bool = False):
         lines.append(labels["no_goal"])
     if info["updated"]:
         lines.append(f"{labels['updated']}: {html.escape(info['updated'])}")
-    for item in info["addresses"]:
-        lines += ["", f"💎 {item['label']}", f"<code>{item['address']}</code>"]
-    lines += ["", labels["warning"]]
-    markup = InlineKeyboardMarkup(inline_keyboard=[
+    rows = []
+    if info["donate_url"]:
+        rows.append([InlineKeyboardButton(text=labels["pay"], url=info["donate_url"])])
+    else:
+        lines += ["", labels["no_link"]]
+    markup = InlineKeyboardMarkup(inline_keyboard=rows + [
         [InlineKeyboardButton(text=labels["refresh"], callback_data="adm_donate_refresh")],
         [InlineKeyboardButton(text=_back(language), callback_data="adm_back_panel")],
     ])

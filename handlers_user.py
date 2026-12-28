@@ -70,7 +70,7 @@ import renewal_rules
 #‍​‌‌​​​‌‌​‌‌​​‌​‌​‌‌​‌‌​​​‌‌​​‌​‌​‌‌​‌‌‌​​‌‌​‌‌‌‌​‌‌‌​​‌​‍
 from temp_messages import schedule_message_autodelete
 from force_join import is_channel_member, missing_channels, join_text, CHECK_CALLBACK, TERMS_ACCEPT_CALLBACK, terms_keyboard, _join_keyboard
-from config_delivery import user_links_messages
+from config_delivery import user_links_messages, wui_service_links
 from sub_info import fetch_sub_info, format_sub_info_fa, fetch_individual_links
 from jalali import to_jalali_str
 from stock_alerts import check_and_notify_low_stock
@@ -4468,7 +4468,10 @@ def create_user_router(db, is_main_bot: bool = True, bot_manager=None) -> Router
         inventory = await asyncio.to_thread(reseller_backend.get_reseller_product_inventory, message.from_user.id)
         fixed = [dict(x) for x in inventory if int(x["qty_remaining"]) > 0]
         if supply["model"] == "fixed_product" or fixed:
-            lines = ["🧑‍💼 پنل نمایندگی", "", "📦 موجودی محصولات شما:"]
+            lines = ["🧑‍💼 پنل نمایندگی", ""]
+            if supply["model"] == "hybrid":
+                lines += [f"💾 اعتبار حجمی: {credit:,} گیگ", ""]
+            lines.append("📦 موجودی محصولات شما:")
             if fixed:
                 lines += [f"• {x['name']} — {x['qty_remaining']:,} عدد" for x in fixed]
             else:
@@ -5197,9 +5200,9 @@ def create_user_router(db, is_main_bot: bool = True, bot_manager=None) -> Router
         return bool(server and server["panel_type"] == "wui")
 
     async def _send_user_links(message: Message, subscriptions: list, config_id: int) -> None:
-        urls = [item["subscription_url"] for item in subscriptions]
-        await asyncio.to_thread(db.ds_sync_user_links, config_id, urls)
-        links = [await asyncio.to_thread(dedicated_sub.dedicated_link_for_upstream, db, url) for url in urls]
+        links = await asyncio.to_thread(wui_service_links, db, config_id, subscriptions)
+        if not links:
+            await message.answer(tr('⚠️ لینک‌های کاربران در دسترس نیستند. کمی بعد دوباره تلاش کنید.'))
         for text in user_links_messages(links):
             await message.answer(text, parse_mode="HTML")
 
@@ -5214,10 +5217,10 @@ def create_user_router(db, is_main_bot: bool = True, bot_manager=None) -> Router
         try:
             server = await asyncio.to_thread(db.get_panel_server, cc["panel_server_id"])
             result = await get_provider(server).get_user(cc["username"])
-        except PanelError as e:
-            await call.message.answer(tr(f"⛔️ دریافت لینک‌ها ناموفق بود: {e}"))
-            return
-        await _send_user_links(call.message, result.raw.get("user_subscriptions") or [], cc["id"])
+            subscriptions = (result.raw or {}).get('user_subscriptions') or []
+        except (PanelError, asyncio.TimeoutError):
+            subscriptions = []
+        await _send_user_links(call.message, subscriptions, cc['id'])
 
     def _is_test_item(item) -> bool:
         return item["kind"] == "custom" and item["custom"]["source"] == "test"
@@ -5263,7 +5266,7 @@ def create_user_router(db, is_main_bot: bool = True, bot_manager=None) -> Router
             logging.getLogger("handlers_user").exception("دریافت/قالب‌بندی اطلاعات مصرف ساب ناموفق بود")
             return "⚠️ دریافت اطلاعات مصرف از سرور امکان‌پذیر نبود."
 
-    async def _my_orders_item_text(item) -> str:
+    async def _my_orders_item_text(item, overflow=None) -> str:
         kind = item["kind"]
         if kind == "config":
             cfg, o, pname = item["config"], item["order"], item["product_name"]
@@ -5367,11 +5370,14 @@ def create_user_router(db, is_main_bot: bool = True, bot_manager=None) -> Router
         if kind == "custom":
             cc = item["custom"]
             sub_url = cc["subscription_url"]
+            subscriptions = []
             server = (await asyncio.to_thread(db.get_panel_server, cc["panel_server_id"])) if cc["panel_server_id"] else None
             if server and server["is_active"]:
                 try:
                     provider = get_provider(server)
                     fresh = await provider.get_user(cc["username"])
+                    if server['panel_type'] == 'wui':
+                        subscriptions = (fresh.raw or {}).get('user_subscriptions') or []
                     if fresh.subscription_url:
                         if fresh.subscription_url != sub_url:
                             (await asyncio.to_thread(
@@ -5437,6 +5443,21 @@ def create_user_router(db, is_main_bot: bool = True, bot_manager=None) -> Router
                 text += "⏳ انقضا: شروع از اولین اتصال\n"
             elif cc["expires_at"]:
                 text += f"📅 انقضا: {to_jalali_str(cc['expires_at'], with_time=True)}\n"
+            if server and server['panel_type'] == 'wui':
+                links = await asyncio.to_thread(wui_service_links, db, cc['id'], subscriptions)
+                if len(links) > 1 or int(cc['user_limit'] or 0) > 1:
+                    if sub_url:
+                        text += '\n' + await _sub_info_block(sub_url)
+                    if not links:
+                        return text + '\n⚠️ لینک‌های کاربران در دسترس نیستند. کمی بعد دوباره تلاش کنید.'
+                    block = '\n\n'.join(f'👤 کاربر {i}:\n`{url.replace(chr(96), "%60")}`'
+                                         for i, url in enumerate(links, 1))
+                    if len(text) + len(block) < 3800:
+                        return text + '\n\n' + block
+                    if overflow is not None:
+                        overflow.extend(user_links_messages(links))
+                        return text + '\n\n🔗 لینک‌های کاربران در پیام‌های بعدی ارسال می‌شوند.'
+                    return text + '\n\n🔗 برای دیدن همه لینک‌ها، جزئیات اشتراک را دوباره باز کنید.'
             if not sub_url:
                 # سرویس بدون لینک پنل (مثلاً چندپنلی/نودی): اگر ساب اختصاصی/مرکزی فعال است همان را نشان بده
                 try:
@@ -5546,8 +5567,9 @@ def create_user_router(db, is_main_bot: bool = True, bot_manager=None) -> Router
             await _show_my_orders_list(call.message, call.from_user.id, edit=True)
             return
         await call.answer()
+        overflow = []
         try:
-            text = await _my_orders_item_text(item)
+            text = await _my_orders_item_text(item, overflow)
         except Exception:
             logging.getLogger("handlers_user").exception(
                 "ساخت متن جزئیات سرویس (cb_id=%s) برای کاربر %s ناموفق بود.", cb_id, call.from_user.id,
@@ -5568,6 +5590,8 @@ def create_user_router(db, is_main_bot: bool = True, bot_manager=None) -> Router
         if len(text) > 4000 and item["kind"] != "ssh":
             text = text[:3950] + "\n\n… (فهرست کوتاه شد؛ تعداد کانفیگ‌ها زیاد است)"
         await _safe_edit(call.message, text, parse_mode=("HTML" if item["kind"] == "ssh" else "Markdown"), reply_markup=markup)
+        for chunk in overflow:
+            await call.message.answer(chunk, parse_mode='HTML')
 
     @router.callback_query(F.data.startswith("mo_ssh_refresh:"))
     async def cb_my_ssh_account_refresh(call: CallbackQuery):
@@ -5675,8 +5699,9 @@ def create_user_router(db, is_main_bot: bool = True, bot_manager=None) -> Router
             await call.answer(db.get_text('handlers_user.auto_848eae5d', 'این مورد یافت نشد (شاید قبلاً حذف شده).'), show_alert=True)
             await _show_my_orders_list(call.message, call.from_user.id, edit=True)
             return
+        overflow = []
         try:
-            text = await _my_orders_item_text(item)
+            text = await _my_orders_item_text(item, overflow)
         except Exception:
             logging.getLogger("handlers_user").exception(
                 "بروزرسانی اطلاعات سرویس (cb_id=%s) برای کاربر %s ناموفق بود.", cb_id, call.from_user.id,
@@ -5689,6 +5714,8 @@ def create_user_router(db, is_main_bot: bool = True, bot_manager=None) -> Router
         if len(text) > 4000:
             text = text[:3950] + "\n\n… (فهرست کوتاه شد؛ تعداد کانفیگ‌ها زیاد است)"
         await _safe_edit(call.message, text, parse_mode="Markdown", reply_markup=markup)
+        for chunk in overflow:
+            await call.message.answer(chunk, parse_mode='HTML')
         await call.answer(db.get_text('handlers_user.auto_dcd3a0df', '✅ اطلاعات بروزرسانی شد.'))
 
     @router.callback_query(F.data.startswith("svc_node_history:"))
@@ -8462,7 +8489,7 @@ def create_user_router(db, is_main_bot: bool = True, bot_manager=None) -> Router
         return "\n".join(lines).strip()
 
     async def _show_tiers_menu(message: Message, edit: bool = False):
-        tiers = await asyncio.to_thread(db.list_reseller_tiers, True)
+        tiers = await asyncio.to_thread(db.list_reseller_tiers, open_only=True)
         if not is_main_bot:
             tiers = [t for t in tiers if not t["has_dedicated_bot"]]
         if not tiers:
@@ -8470,6 +8497,9 @@ def create_user_router(db, is_main_bot: bool = True, bot_manager=None) -> Router
             return
         text = _tiers_menu_text(tiers)
         markup = kb.reseller_tiers_kb(tiers)
+        info = await asyncio.to_thread(db.get_reseller_membership_info, message.chat.id)
+        if info and info["reseller_tier"] and info["reseller_expires_at"]:
+            markup.inline_keyboard.insert(0, [InlineKeyboardButton(text=tr("🔄 تمدید نمایندگی"), callback_data="rt:renew")])
         if edit:
             await _safe_edit(message, text, reply_markup=markup, parse_mode="HTML")
         else:
@@ -8479,7 +8509,38 @@ def create_user_router(db, is_main_bot: bool = True, bot_manager=None) -> Router
         current = await asyncio.to_thread(db.get_agent_tier, user_id)
         if not current or current == new_code:
             return ""
+        current_tier = await asyncio.to_thread(db.get_reseller_tier, current)
+        if current_tier:
+            current = f"{current_tier['icon']} {current_tier['title']}"
         return f"\n⚠️ سطح فعلی کاربر: {current}؛ با تایید، نمایندگی قبلی او کامل حذف می‌شود."
+
+    async def _renew_membership(call: CallbackQuery):
+        offers = await asyncio.to_thread(db.membership_offers, call.from_user.id)
+        if not offers:
+            await call.message.answer(tr('تمدید این عضویت ممکن نیست؛ با پشتیبانی تماس بگیرید.'))
+            return
+        if not call.data.startswith('rt:payrenew:'):
+            buttons = []
+            for q in offers:
+                period = f"{q['days']} روز" if q['days'] else 'دائمی'
+                off = f" · {q['off']}٪ تخفیف" if q['off'] else ''
+                buttons.append([InlineKeyboardButton(text=f"{period} · {q['fee']:,} تومان{off}", callback_data='rt:payrenew:'+q['token'])])
+            buttons.append([InlineKeyboardButton(text=tr('انصراف'), callback_data='rt:cancelrenew')])
+            await call.message.answer(tr(f"🔄 تمدید {html.escape(offers[0]['title'])}\nانقضای فعلی: {offers[0]['expiry'][:10]}\nبا انتخاب هر گزینه، هزینه همان دوره از کیف پول کسر می‌شود. روزهای باقی‌مانده حفظ می‌شود."), reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons))
+            return
+        try:
+            await call.message.edit_reply_markup(reply_markup=None)
+        except TelegramBadRequest:
+            return
+        result = await asyncio.to_thread(db.renew_reseller_membership, call.from_user.id, token=call.data.split(':')[-1])
+        if not result.get("ok"):
+            if result.get("reason") == "insufficient_balance":
+                await call.message.answer(tr(f"⚠️ موجودی کیف پول کافی نیست ({result['fee']:,} تومان). ابتدا کیف پول را شارژ کنید."))
+            else:
+                await call.message.answer(tr('⚠️ وضعیت عضویت یا قیمت تغییر کرده است. دوباره گزینه تمدید را بزنید.'))
+            return
+        until = (result.get("expires_at") or "")[:10]
+        await call.message.answer(tr(f"✅ نمایندگی تمدید شد.{' تاریخ انقضا: ' + until if until else ''}"))
 
     async def _start_discount_tier_request(message: Message, tier):
         user_id = message.from_user.id
@@ -8491,10 +8552,15 @@ def create_user_router(db, is_main_bot: bool = True, bot_manager=None) -> Router
             return
         request_id = await asyncio.to_thread(db.create_tier_request, user_id, tier["code"])
         if tier["auto_approve"]:
-            await asyncio.to_thread(db.approve_tier_request, request_id, 0)
-            await message.answer(
-                tr(f"✅ سطح {tier['icon']} {tier['title']} برای شما فعال شد. تخفیف‌ها هنگام «خرید کانفیگ» خودکار اعمال می‌شود.")
-            )
+            result = await asyncio.to_thread(db.approve_tier_request, request_id, 0)
+            if not result.get("ok"):
+                await asyncio.to_thread(db.reject_tier_request, request_id, 0)
+                if result.get("reason") == "insufficient_balance":
+                    await message.answer(tr(f"⚠️ موجودی کیف پول برای هزینه‌ی عضویت کافی نیست ({result['fee']:,} تومان). ابتدا کیف پول را شارژ کنید."))
+                else:
+                    await message.answer(tr("⚠️ فعال‌سازی انجام نشد؛ لطفاً دوباره تلاش کنید."))
+                return
+            await message.answer(tr(f"✅ سطح {tier['icon']} {tier['title']} برای شما فعال شد."))
             return
         user_row = await asyncio.to_thread(db.get_user, user_id)
         first_name = (user_row["first_name"] if user_row else "") or ""
@@ -8520,7 +8586,9 @@ def create_user_router(db, is_main_bot: bool = True, bot_manager=None) -> Router
         await message.answer(db.get_text('handlers_user.auto_9d720db5', '✅ درخواست شما ثبت شد. بعد از تایید ادمین، نتیجه به شما اطلاع داده می\u200cشود.'))
 
     async def _start_tier_request(message: Message, state: FSMContext, tier):
-        if tier["model"] in ("commission", "discount", "fixed_product", "volume_credit"):
+        if tier["auto_approve"] and tier["model"] in ("commission", "discount"):
+            await _start_discount_tier_request(message, tier)
+        elif tier["model"] in ("commission", "discount", "fixed_product", "volume_credit", "hybrid"):
             await reseller_request_start(message, state, tier)
         else:
             await message.answer(db.get_text('handlers_user.auto_63037d6b', 'ثبت درخواست برای این سطح هنوز فعال نشده است.'))
@@ -8539,6 +8607,12 @@ def create_user_router(db, is_main_bot: bool = True, bot_manager=None) -> Router
         await call.answer()
         if not full_access_bot:
             return
+        if call.data == 'rt:cancelrenew':
+            await call.message.edit_reply_markup(reply_markup=None)
+            return
+        if call.data in ("rt:renew", "rt:renewok") or call.data.startswith('rt:payrenew:'):
+            await _renew_membership(call)
+            return
         if (await asyncio.to_thread(db.get_setting, "reseller_request_enabled", "1")) != "1":
             return
         parts = call.data.split(":")
@@ -8555,7 +8629,7 @@ def create_user_router(db, is_main_bot: bool = True, bot_manager=None) -> Router
         if action not in ("pick", "go", "goc") or len(parts) < 3:
             return
         tier = await asyncio.to_thread(db.get_reseller_tier, parts[2])
-        if not tier or not tier["is_enabled"] or (not is_main_bot and tier["has_dedicated_bot"]):
+        if not tier or not tier["is_enabled"] or tier["accepts_new"] == 0 or (not is_main_bot and tier["has_dedicated_bot"]):
             await call.message.answer(db.get_text('handlers_user.auto_ac0165cd', 'این سطح در حال حاضر فعال نیست.'))
             return
         if action == "pick":
@@ -8564,8 +8638,12 @@ def create_user_router(db, is_main_bot: bool = True, bot_manager=None) -> Router
                 reply_markup=kb.reseller_tier_detail_kb(tier["code"]), parse_mode="HTML",
             )
             return
+        suspended = await asyncio.to_thread(db.get_suspended_tier, call.from_user.id)
+        if action in ("go", "goc") and suspended == tier["code"]:
+            await _renew_membership(call)
+            return
         if action == "go":
-            current_code = await asyncio.to_thread(db.get_agent_tier, call.from_user.id)
+            current_code = await asyncio.to_thread(db.get_agent_tier, call.from_user.id) or suspended
             if current_code and current_code != tier["code"]:
                 current_tier = await asyncio.to_thread(db.get_reseller_tier, current_code)
                 current_label = f"{current_tier['icon']} {current_tier['title']}" if current_tier else current_code
@@ -8633,11 +8711,11 @@ def create_user_router(db, is_main_bot: bool = True, bot_manager=None) -> Router
             await message.answer(db.get_text('handlers_user.auto_6637dd81', 'شما همین الان یک درخواست نمایندگی باز دارید؛ منتظر بررسی آن بمانید.'))
             return
         await state.update_data(resreq_tier=tier["code"] if tier else None)
-        if tier is not None and tier["model"] in ("commission", "discount"):
-            await state.update_data(resreq_volume=0, resreq_text=_RESREQ_DEFAULT_TEXT)
+        if tier is not None and (tier["cap_commission"] or tier["personal_discount"]):
+            await state.update_data(resreq_text=_RESREQ_DEFAULT_TEXT)
             low, high = _resreq_percent_bounds(tier)
             await state.set_state(ResellerRequestFlow.waiting_percent)
-            if tier["model"] == "commission":
+            if tier["cap_commission"]:
                 question = f"چند درصد کمیسیون از خرید مشتری‌ها پیشنهاد می‌کنید؟ (بین {low} تا {high})"
             else:
                 question = f"چند درصد تخفیف دائمی برای خرید خودتان پیشنهاد می‌کنید؟ (بین {low} تا {high})"
@@ -8648,10 +8726,13 @@ def create_user_router(db, is_main_bot: bool = True, bot_manager=None) -> Router
                 reply_markup=kb.cancel_kb(),
             )
             return
-        if tier is not None and tier["model"] == "fixed_product":
+        if tier is not None and tier["model"] not in ("volume_credit", "hybrid"):
             await state.update_data(resreq_volume=0, resreq_text=_RESREQ_DEFAULT_TEXT)
             await _resreq_after_basics(message, state)
             return
+        await _resreq_ask_volume(message, state, tier)
+
+    async def _resreq_ask_volume(message: Message, state: FSMContext, tier):
         await state.set_state(ResellerRequestFlow.waiting_volume)
         title = f"{tier['icon']} درخواست نمایندگی {tier['title']}" if tier else "🏪 درخواست نمایندگی"
         min_hint = f"\nحداقل خرید این سطح: {tier['min_volume_gb']:,} گیگ" if tier and tier["min_volume_gb"] else ""
@@ -8662,7 +8743,7 @@ def create_user_router(db, is_main_bot: bool = True, bot_manager=None) -> Router
         )
 
     def _resreq_percent_bounds(tier):
-        if tier["model"] == "commission":
+        if tier["cap_commission"]:
             return int(tier["commission_min"] or 1), int(tier["commission_max"] or 100)
         return 1, 100
 
@@ -8679,6 +8760,10 @@ def create_user_router(db, is_main_bot: bool = True, bot_manager=None) -> Router
             await message.answer(tr(f"لطفاً یک عدد صحیح بین {low} تا {high} ارسال کنید."))
             return
         await state.update_data(resreq_proposed_percent=int(text))
+        if tier["model"] in ("volume_credit", "hybrid"):
+            await _resreq_ask_volume(message, state, tier)
+            return
+        await state.update_data(resreq_volume=0)
         await _resreq_after_basics(message, state)
 
     @router.message(ResellerRequestFlow.waiting_volume)
@@ -8715,7 +8800,7 @@ def create_user_router(db, is_main_bot: bool = True, bot_manager=None) -> Router
         if tier is None:
             await _resreq_step_bot_choice(event, state)
             return
-        if tier["model"] == "fixed_product" and not (await asyncio.to_thread(db.get_reseller_fixed_products)):
+        if tier["model"] == "fixed_product" and not (await asyncio.to_thread(db.get_reseller_fixed_products, tier["code"])):
             await state.clear()
             await _resreq_notify(event, "⚠️ فعلاً محصولی برای خرید عمده تعریف نشده است. لطفاً بعداً دوباره تلاش کنید.")
             return
@@ -8809,7 +8894,7 @@ def create_user_router(db, is_main_bot: bool = True, bot_manager=None) -> Router
         await _resreq_notify(event, "مدل تامین این نمایندگی چه باشد؟", kb.reseller_request_supply_model_kb(options))
 
     async def _resreq_ask_supply_product(event, state: FSMContext, prefix: str = ""):
-        products = (await asyncio.to_thread(db.get_reseller_fixed_products))
+        products = (await asyncio.to_thread(db.get_reseller_fixed_products, (await state.get_data()).get("resreq_tier")))
         if not products:
             await state.update_data(resreq_supply_model="volume_credit")
             await _resreq_notify(event, "⚠️ فعلاً محصولی برای این مدل مجاز نشده؛ به «اعتبار حجمی» تغییر یافت.")
@@ -8865,6 +8950,8 @@ def create_user_router(db, is_main_bot: bool = True, bot_manager=None) -> Router
                 supply_label = "کمیسیونی"
             elif supply_model == "discount":
                 supply_label = "تخفیف دائمی"
+            elif supply_model == "hybrid":
+                supply_label = "اعتبار حجمی + محصول آماده"
             else:
                 supply_label = "اعتبار حجمی"
             bot_choice_label = {
@@ -8877,7 +8964,7 @@ def create_user_router(db, is_main_bot: bool = True, bot_manager=None) -> Router
                     tier_line += warning.lstrip("\n") + "\n"
             volume_line = "" if not volume_gb else f"📦 حجم درخواستی: {volume_gb:,} گیگ\n"
             if proposed_percent is not None:
-                kind = "کمیسیون" if supply_model == "commission" else "تخفیف"
+                kind = "کمیسیون" if (tier and tier["cap_commission"]) else "تخفیف"
                 volume_line += f"💡 پیشنهاد کاربر: {kind} {proposed_percent}٪\n"
             caption = (
                 f"🏪 درخواست نمایندگی #{request_id}\n"

@@ -24,12 +24,12 @@ class _Bot:
     def __init__(self):
         self.calls = []
 
-    async def send_photo(self, chat, photo, caption=None, parse_mode=None):
+    async def send_photo(self, chat, photo, caption=None, parse_mode=None, reply_markup=None):
         self.calls.append(("photo", caption, parse_mode))
         if caption and parse_mode == "HTML" and "<bad>" in caption:
             raise RuntimeError("can't parse entities")
 
-    async def send_message(self, chat, text, parse_mode=None):
+    async def send_message(self, chat, text, parse_mode=None, reply_markup=None):
         self.calls.append(("msg", text, parse_mode))
 
 

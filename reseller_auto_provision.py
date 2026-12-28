@@ -24,6 +24,7 @@ from contextlib import contextmanager
 from config import DB_PATH as MAIN_DB_PATH
 from database import Database
 from panel_providers import get_provider, PanelError, PanelUsernameTakenError
+from bulk_naming import forced_username
 from user_limit import order_user_limit, provider_kwargs
 #‍​‌‌​​​‌‌​‌‌​​‌​‌​‌‌​‌‌​​​‌‌​​‌​‌​‌‌​‌‌‌​​‌‌​‌‌‌‌​‌‌‌​​‌​‍
 
@@ -144,7 +145,10 @@ async def provision_auto_config(
         raise ProvisionError("دسترسی اعتبار حجمی برای مالک این بات فعال نیست؛ با پشتیبانی تماس بگیرید.")
 
     supply = main_db.get_reseller_supply(owner_id)
-    is_fixed_product = supply["model"] == "fixed_product"
+    is_fixed_product = supply["model"] == "fixed_product" or (
+        supply["model"] == "hybrid"
+        and main_db.get_reseller_product_credit(owner_id, int(product.get("id") or 0)) >= quantity
+    )
     if is_fixed_product:
         # مدل «محصول آماده» (بند ۳.۳ اسپک): مصرف واحدی از reseller_product_credit،
         # نه از reseller_credit_gb. حجم/مدت محصول همچنان برای خودِ ساخت کانفیگ روی
@@ -201,7 +205,11 @@ async def provision_auto_config(
             username = None
             result = None
             for _try in range(5):
-                candidate = _random_username(username_prefix)
+                wanted = forced_username.get()
+                if wanted:
+                    candidate = wanted if _try == 0 else f"{wanted[:28]}_{_try}"
+                else:
+                    candidate = _random_username(username_prefix)
                 try:
                     result = await provider.create_user(candidate, volume_gb, duration_days, **extra_kwargs)
                     username = candidate

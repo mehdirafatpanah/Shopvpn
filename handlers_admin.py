@@ -10883,25 +10883,26 @@ def create_admin_router(db, is_main_bot: bool = True, bot_manager=None) -> Route
                 return
             await state.update_data(resreq_price=price)
             tier = (await asyncio.to_thread(db.get_reseller_tier, req["tier_code"])) if req["tier_code"] else None
-            if tier and tier["model"] == "commission":
-                low = int(tier["commission_min"] or 1)
-                high = int(tier["commission_max"] or 100)
-                await state.update_data(resreq_percent_kind="commission", resreq_percent_low=low, resreq_percent_high=high)
-                await state.set_state(AdminResellerRequestFlow.waiting_percent)
-                proposed = req["proposed_percent"]
-                accept_kb = kb.reseller_request_accept_percent_kb(proposed) if proposed is not None and low <= int(proposed) <= high else None
-                hint = f"\n💡 پیشنهاد کاربر: {proposed}٪" if proposed is not None else ""
-                await message.answer(tr(f"📈 درصد کمیسیون تاییدشده برای این نماینده برنزی را بفرستید (بین {low} تا {high}):{hint}"), reply_markup=accept_kb)
-                return
-            if tier and tier["model"] == "discount":
-                await state.update_data(resreq_percent_kind="discount", resreq_percent_low=1, resreq_percent_high=100)
-                await state.set_state(AdminResellerRequestFlow.waiting_percent)
-                proposed = req["proposed_percent"]
-                accept_kb = kb.reseller_request_accept_percent_kb(proposed) if proposed is not None and 1 <= int(proposed) <= 100 else None
-                hint = f"\n💡 پیشنهاد کاربر: {proposed}٪" if proposed is not None else ""
-                await message.answer(tr(f"🏷 درصد تخفیف دائمی تاییدشده برای این نماینده نقره‌ای را بفرستید (بین 1 تا 100):{hint}"), reply_markup=accept_kb)
+            if tier and (tier["cap_commission"] or tier["personal_discount"]):
+                await _resreq_ask_percent(message, state, req, tier, "commission" if tier["cap_commission"] else "discount")
                 return
             await _resreq_show_payment_methods(message, state, req, price)
+
+        async def _resreq_ask_percent(message: Message, state: FSMContext, req, tier, kind: str):
+            proposed = req["proposed_percent"]
+            if kind == "commission":
+                low, high = int(tier["commission_min"] or 1), int(tier["commission_max"] or 100)
+                title = "📈 درصد کمیسیون"
+            else:
+                low, high = 1, 100
+                title = "🏷 درصد تخفیف دائمی"
+                if tier["cap_commission"]:
+                    proposed = None
+            await state.update_data(resreq_percent_kind=kind, resreq_percent_low=low, resreq_percent_high=high)
+            await state.set_state(AdminResellerRequestFlow.waiting_percent)
+            accept_kb = kb.reseller_request_accept_percent_kb(proposed) if proposed is not None and low <= int(proposed) <= high else None
+            hint = f"\n💡 پیشنهاد کاربر: {proposed}٪" if proposed is not None else ""
+            await message.answer(tr(f"{title} تاییدشده برای این نماینده را بفرستید (بین {low} تا {high}):{hint}"), reply_markup=accept_kb)
 
         async def _resreq_show_payment_methods(message: Message, state: FSMContext, req, price: int):
             catalog = [x for x in (await asyncio.to_thread(db.get_payment_methods_catalog, True)) if x["key"] != "wallet"]
@@ -10933,6 +10934,11 @@ def create_admin_router(db, is_main_bot: bool = True, bot_manager=None) -> Route
                 return
             key = "resreq_commission_percent" if data.get("resreq_percent_kind") == "commission" else "resreq_discount_percent"
             await state.update_data(**{key: value})
+            if data.get("resreq_percent_kind") == "commission" and req["tier_code"]:
+                tier = await asyncio.to_thread(db.get_reseller_tier, req["tier_code"])
+                if tier and tier["personal_discount"]:
+                    await _resreq_ask_percent(message, state, req, tier, "discount")
+                    return
             await _resreq_show_payment_methods(message, state, req, price)
 
         @router.message(AdminResellerRequestFlow.waiting_percent)
@@ -16147,7 +16153,8 @@ def create_admin_router(db, is_main_bot: bool = True, bot_manager=None) -> Route
             f"\n👥 تعداد زیرمجموعه (رفرال): {stats['referral_count']:,}",
         ]
         if stats["is_reseller"]:
-            lines.append(f"🤝 نماینده است (سطح: {stats['agent_tier'] or '—'})")
+            agent_tier = db.get_reseller_tier(stats["agent_tier"]) if stats["agent_tier"] else None
+            lines.append(f"🤝 نماینده است (سطح: {agent_tier['title'] if agent_tier else stats['agent_tier'] or '—'})")
         return "\n".join(lines)
 
     @router.callback_query(F.data == "adm_stats_user")

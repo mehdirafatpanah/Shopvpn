@@ -67,10 +67,8 @@ class BronzeCommissionTests(unittest.TestCase):
         """مشتری از لینک استفاده می‌کند قبل از فعال‌شدن نماینده، سپس درخواست تایید می‌شود."""
         # ابتدا: نماینده 100 هنوز فعال نشده‌است، فقط در سیستم موجود است
         # (قبل از تایید درخواست)
-        self.db.db.execute(
-            "UPDATE users SET inline_reseller_enabled=0 WHERE telegram_id=100"
-        )
-        self.db.db.commit()
+        with self.db._get_conn() as conn:
+            conn.execute("UPDATE users SET inline_reseller_enabled=0 WHERE telegram_id=100")
         # مشتری 200 از لینک resref_100 استفاده می‌کند
         self.db.set_owner_reseller_id(200, 100)
         # owner_reseller_id باید تنظیم شده‌باشد، حتی اگر نماینده فعال نشده‌باشد

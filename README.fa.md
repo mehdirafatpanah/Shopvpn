@@ -58,9 +58,7 @@
 
 - 📢 **کانال پروژه:** [@celenorbot](https://t.me/celenorbot)
 - 👤 **سازنده:** [@celenor](https://t.me/celenor)
-- 💎 **آدرس‌های دونیت:**
-  - `USDT-BNB (BEP20):` `0x2850B81d6605e3A9880F113c0250c4340e5887B0`
-  - `USDT-TRX (TRC20):` `TNEj4RYrzxteaJYxu9i2BMYm47xoB5oixM`
+- 💎 **حمایت از پروژه:** فقط از طریق NOWPayments در بخش حمایت پنل.
 
 ---
 
