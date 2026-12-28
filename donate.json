@@ -3,12 +3,12 @@
   "goal": 10,
   "donate_url": "https://nowpayments.io/donation/shopvpn",
   "title": {
-    "fa": "پیشرفت سیستم نمایندگی و بهبود کیفیت",
-    "en": "Reseller system upgrades and quality improvements"
+    "fa": "هدف نسخه 10.9.0",
+    "en": "Version 10.9.0 Goal"
   },
   "description": {
-    "fa": "با حمایت شما سیستم نمایندگی کامل‌تر و کیفیت پروژه بهتر می‌شود.",
-    "en": "Your support helps improve the reseller system and the overall quality of the project."
+    "fa": "باگ گیری های اساسی پروژه و هر آنچه شما گذارش دادین",
+    "en": "Major project bug fixes and everything else you reported"
   },
   "raised": 0,
   "active": [
