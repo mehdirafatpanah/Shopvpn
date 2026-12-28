@@ -12,7 +12,7 @@ class Tests(unittest.TestCase):
         return donate.parse(json.dumps(s.reconcile(self.d,rows,self.now)))
     def test_duplicate(self):
         self.assertEqual(self.sync(self.p,self.p)['raised'],3.5)
-        self.assertTrue(self.sync(self.p)['donate_url'].startswith('https://nowpayments.io/donation?'))
+        self.assertTrue(self.sync(self.p)['donate_url'].startswith('https://nowpayments.io/donation'))
     def test_refund(self):
         self.sync(self.p)
         for status in ['partially_paid','failed','refunded','waiting']:
@@ -22,7 +22,7 @@ class Tests(unittest.TestCase):
         self.now='2026-01-02T00:00:00Z'
         self.d['campaign_id']='new'
         self.assertEqual(self.sync(self.p)['raised'],0)
-    @patch.dict('os.environ',DONATIONS_ONLY='yes',NOWPAYMENTS_API_KEY='test',NP_EMAIL='')
+    @patch.dict('os.environ',DONATIONS_ONLY='yes',NOWPAYMENTS_API_KEY='test',NP_EMAIL='a@b.c',NP_PASSWORD='x')
     def test_pages(self):
-        with patch.object(s,'api',side_effect=[dict(total=2,data=[self.p]),dict(total=2,data=[dict(self.p,payment_id=2)])]):
+        with patch.object(s,'api',side_effect=[dict(token='t'),dict(total=2,data=[self.p]),dict(total=2,data=[dict(self.p,payment_id=2)])]):
             self.assertEqual(self.sync(*s.payments())['raised'],7)

@@ -17,10 +17,11 @@ def payments():
     env=os.environ
     if env.get('DONATIONS_ONLY') != 'yes':
         raise RuntimeError('Confirm donations-only account first')
-    headers={'x-api-key':env['NOWPAYMENTS_API_KEY']}
-    if env.get('NP_EMAIL'):
-        token=api('auth', {'email':env['NP_EMAIL'],'password':env['NP_PASSWORD']})['token']
-        headers['Authorization']='Bearer '+token
+    missing=[k for k in ('NOWPAYMENTS_API_KEY','NP_EMAIL','NP_PASSWORD') if not env.get(k)]
+    if missing:
+        raise RuntimeError('Missing GitHub secrets: '+', '.join(missing))
+    token=api('auth', {'email':env['NP_EMAIL'],'password':env['NP_PASSWORD']})['token']
+    headers={'x-api-key':env['NOWPAYMENTS_API_KEY'].strip(),'Authorization':'Bearer '+token}
     count=None
     seen=set()
     for page in range(1000):

@@ -21,7 +21,7 @@ TEXTS = {
 def parse(raw):
     d = json.loads(raw)
     url = d['donate_url'].rstrip('/')
-    if not re.fullmatch(r'https://nowpayments\.io/donation\?api_key=[a-zA-Z0-9_-]+', url):
+    if not re.fullmatch(r'https://nowpayments\.io/donation(\?api_key=|/)[a-zA-Z0-9_-]+', url):
         raise ValueError('Invalid donation link')
     goal = float(d['goal'])
     if not math.isfinite(goal) or goal <= 0 or not re.fullmatch(r'[\w-]{1,64}', d['campaign_id'], re.ASCII):
