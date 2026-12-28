@@ -299,7 +299,7 @@ function showTermsGate(text) {
   };
 }
 
-// حمایت از سازنده‌ی پروژه (دکمه‌ی شناور)
+// حمایت از پروژه؛ پرداخت مبلغ دلخواه در Worker مرکزی NOWPayments
 function renderDonate(body, d) {
   const e = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   const L = d.labels;
@@ -320,23 +320,11 @@ function renderDonate(body, d) {
       <p>${e(d.description)}</p>
       ${progress}
       ${d.updated ? `<p style="opacity:.7;font-size:12px">${e(L.updated)}: <span dir="ltr">${e(d.updated)}</span></p>` : ""}
-      ${d.addresses.map((a, i) => `
-        <div style="margin-top:14px">
-          <div><b dir="ltr">${e(a.label)}</b></div>
-          <code dir="ltr" style="display:block;word-break:break-all;margin:6px 0;user-select:all">${e(a.address)}</code>
-          <button class="btn small outline" data-donate-copy="${i}">${e(L.copy)}</button>
-        </div>`).join("")}
-      <p style="margin-top:14px">${e(L.warning)}</p>
+      ${d.donate_url
+        ? `<a class="btn" href="${e(d.donate_url)}" target="_blank" rel="noopener noreferrer" style="display:block;text-align:center;text-decoration:none;margin:14px 0">${e(L.pay)}</a>`
+        : `<p>${e(L.no_link)}</p>`}
       <button class="btn small outline" id="donate-refresh">${e(L.refresh)}</button>
     </div>`;
-  body.querySelectorAll("[data-donate-copy]").forEach((b) => {
-    b.onclick = async () => {
-      try {
-        await navigator.clipboard.writeText(d.addresses[Number(b.dataset.donateCopy)].address);
-        b.textContent = L.copied;
-      } catch (_) { /* آدرس با لمس کامل انتخاب می‌شود */ }
-    };
-  });
   body.querySelector("#donate-refresh").onclick = async () => {
     try { renderDonate(body, await api("/api/admin/donate?refresh=1")); } catch (_) { /* همان داده‌ی قبلی */ }
   };
@@ -1041,15 +1029,16 @@ async function renderResellerHome() {
   try {
     const data = await api('/api/reseller/overview');
     const t = data.tier || {};
-    const vip = String(t.code || '').toLowerCase() === 'vip';
+    const vip = !!(t.panel_analytics !== undefined ? t.panel_analytics : t.premium);
+    const discounts = !!(t.panel_discounts !== undefined ? t.panel_discounts : vip);
     const sales = data.sales || {};
     const supply = data.supply || {};
     setHeaderWallet((await api('/api/me')).wallet_credit);
     content.innerHTML = `
-      <div class="reseller-mini-hero">
-        <div class="reseller-mini-kicker">SHOPVPN · ${vip ? 'VIP COMMAND' : 'GOLD OPERATIONS'}</div>
+      <div class="reseller-mini-hero" data-discounts="${discounts ? '1' : '0'}">
+        <div class="reseller-mini-kicker">SHOPVPN · ${vip ? 'VIP COMMAND' : 'OPERATIONS'}</div>
         <div class="reseller-mini-title"><span class="tier-icon">${t.icon || (vip ? '💎' : '🥇')}</span><h2>مرکز نمایندگی ${escHtml(t.title || (vip ? 'VIP' : 'طلایی'))}</h2></div>
-        <p class="reseller-mini-sub">${vip ? 'فروش، مصرف اعتبار و سرویس‌های نمایندگی را از همین‌جا کنترل کن.' : 'مدیریت سریع فروش و موجودی نمایندگی طلایی.'}</p>
+        <p class="reseller-mini-sub">${vip ? 'فروش، مصرف اعتبار و سرویس‌های نمایندگی را از همین‌جا کنترل کن.' : 'مدیریت سریع فروش و موجودی نمایندگی.'}</p>
       </div>
       <div class="reseller-mini-kpis">
         <div class="reseller-mini-kpi"><span>فروش تاییدشده</span><strong>${fmt(sales.revenue_toman || 0)}</strong><small>تومان</small></div>
@@ -1066,6 +1055,7 @@ async function renderResellerHome() {
       </div>
       <div class="eyebrow" style="margin-top:18px">${vip ? 'موجودی و مصرف' : 'موجودی محصول'}</div>
       <div class="card">
+        ${supply.model === 'hybrid' ? (data.inventory || []).map(x => `<div class="stat-row"><span>${escHtml(x.name || 'محصول')}</span><b>${fmt(x.qty)}</b></div>`).join('') : ''}
         ${supply.model === 'fixed_product'
           ? ((data.inventory || []).map(x => `<div class="list-row"><div class="list-row-main"><div class="list-row-ic line">📦</div><div class="list-row-text"><div class="list-row-title">${escHtml(x.name || 'محصول')}</div><div class="list-row-sub">موجودی باقی‌مانده</div></div></div><b>${fmt(x.qty)}</b></div>`).join('') || `<div class="state-msg"><span class="ic">◌</span>موجودی محصولی باقی نمانده است.</div>`)
           : `<div class="stat-row"><span>اعتبار حجمی</span><b>${fmt(supply.credit_gb || 0)} GB</b></div><div class="stat-row"><span>حجم مصرف‌شده</span><b>${fmt(sales.volume_sold_gb || 0)} GB</b></div>`}
@@ -1178,8 +1168,11 @@ async function renderHome() {
     if (resellerTabBtn) resellerTabBtn.style.display = me.is_reseller_owner ? "" : "none";
     if (me.is_reseller_owner && me.reseller) {
       document.documentElement.classList.add('reseller-owner');
-      document.documentElement.classList.toggle('tier-vip', String(me.reseller.tier_code || '').toLowerCase() === 'vip');
-      document.documentElement.classList.toggle('tier-gold', String(me.reseller.tier_code || '').toLowerCase() !== 'vip');
+      const resTier = me.reseller;
+      const isVipTier = !!(resTier.panel_analytics !== undefined ? resTier.panel_analytics : resTier.premium);
+      document.documentElement.classList.toggle('tier-vip', isVipTier);
+      document.documentElement.classList.toggle('tier-gold', !isVipTier);
+      document.documentElement.classList.toggle('tier-discounts', !!(resTier.panel_discounts !== undefined ? resTier.panel_discounts : isVipTier));
     }
 
     const slides = promoSlides({ me, expiring, referralLink: referral && referral.link, customBanners });
