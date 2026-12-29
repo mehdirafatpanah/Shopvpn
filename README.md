@@ -59,7 +59,10 @@ The project is designed for real-world operation, with wallets, referrals, disco
 
 - 📢 **Project:** [@celenorbot](https://t.me/celenorbot)
 - 👤 **Author:** [@celenor_bot](https://t.me/celenor_bot)
-- 💎 **Donations:** NOWPayments only via the admin donation page.
+- 💎 **Donations:** NOWPayments via the admin donation page, or directly to the addresses below.
+  - **Direct crypto donation**
+  - USDT (TRC20): `TNEj4RYrzxteaJYxu9i2BMYm47xoB5oixM`
+  - EVM (BEP20 / ERC20): `0x2850B81d6605e3A9880F113c0250c4340e5887B0`
 
 ### ⚡ Quick Summary
 

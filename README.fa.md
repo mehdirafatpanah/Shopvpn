@@ -58,7 +58,10 @@
 
 - 📢 **کانال پروژه:** [@celenorbot](https://t.me/celenorbot)
 - 👤 **سازنده:** [@celenor_bot](https://t.me/celenor_bot)
-- 💎 **حمایت از پروژه:** فقط از طریق NOWPayments در بخش حمایت پنل.
+- 💎 **حمایت از پروژه:** از طریق NOWPayments در بخش حمایت پنل، یا مستقیم به آدرس‌های زیر.
+  - **دونیت مستقیم کریپتو**
+  - USDT (TRC20): `TNEj4RYrzxteaJYxu9i2BMYm47xoB5oixM`
+  - EVM (BEP20 / ERC20): `0x2850B81d6605e3A9880F113c0250c4340e5887B0`
 
 ---
 

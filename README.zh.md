@@ -59,7 +59,10 @@
 
 - 📢 **项目：** [@celenorbot](https://t.me/celenorbot)
 - 👤 **作者：** [@celenor_bot](https://t.me/celenor_bot)
-- 💎 捐赠：仅通过管理面板的 NOWPayments 页面。
+- 💎 捐赠：通过管理面板的 NOWPayments 页面，或直接转账到以下地址。
+  - **直接加密货币捐赠**
+  - USDT (TRC20): `TNEj4RYrzxteaJYxu9i2BMYm47xoB5oixM`
+  - EVM (BEP20 / ERC20): `0x2850B81d6605e3A9880F113c0250c4340e5887B0`
 
 ### ⚡ 快速概览
 
