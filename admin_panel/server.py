@@ -4670,7 +4670,8 @@ async def _admin_adjust_custom_config(custom_config_id: int, body: AdminSvcAdjus
         raise HTTPException(400, tr("حجم یا روز را به‌صورت عدد مثبت وارد کنید."))
     if vol > 100000 or days > 3650:
         raise HTTPException(400, tr("مقدار واردشده بیش از حد مجاز است."))
-    if await asyncio.to_thread(db.quota_pool_for_custom_config, cc["id"]):
+    pool = await asyncio.to_thread(db.quota_pool_for_custom_config, cc["id"])
+    if pool and sign < 0:
         raise HTTPException(409, tr("این سرویس ترکیبی VPN+SSH با سهمیه‌ی مشترک است؛ از بخش مربوط به سهمیه‌ی مشترک تغییر دهید."))
     if vol and (cc["volume_gb"] or 0) <= 0:
         raise HTTPException(400, tr("حجم این سرویس نامحدود است."))
@@ -4708,12 +4709,17 @@ async def _admin_adjust_custom_config(custom_config_id: int, body: AdminSvcAdjus
         from contextlib import nullcontext
         from reseller_auto_provision import reseller_volume_charge
         with reseller_volume_charge(db, sign * vol, f"افزودن حجم به «{cc['username']}»") if (sign * vol) > 0 else nullcontext():
-            await provider.update_user(cc["username"], add_volume_gb=sign * vol, add_days=sign * days,
-                                       reset_usage=False, preserve_remaining=False)
+            if pool:
+                from renewal_engine import add_to_pooled_config
+                await add_to_pooled_config(db, cc, pool, vol, days)
+            else:
+                await provider.update_user(cc["username"], add_volume_gb=sign * vol, add_days=sign * days,
+                                           reset_usage=False, preserve_remaining=False)
     except PanelError as e:
         raise HTTPException(502, tr(f"ناموفق بود: {e}"))
     if sign > 0:
-        await asyncio.to_thread(db.apply_custom_config_renewal, cc["id"], vol, days)
+        if not pool:
+            await asyncio.to_thread(db.apply_custom_config_renewal, cc["id"], vol, days)
     else:
         await asyncio.to_thread(db.apply_custom_config_reduction, cc["id"], vol, days)
     parts = []
@@ -7655,6 +7661,7 @@ async def api_broadcast(
     message: str = Form(""),
     media_type: str = Form(""),
     file: UploadFile | None = File(None),
+    discount: str = Form(""),
     admin=Depends(require_permission("broadcast")),
 ):
     text = (message or "").strip()
@@ -7682,17 +7689,43 @@ async def api_broadcast(
     if not text and media_bytes is None:
         raise HTTPException(400, tr("متن یا فایل پیام نمی‌تواند خالی باشد."))
 
+    import broadcast_discount
+    spec = None
+    if (discount or "").strip():
+        if admin["role"] != "owner" and "discounts" not in admin["permissions"]:
+            raise HTTPException(403, tr("برای ارسال کد تخفیف دسترسی «کدهای تخفیف» لازم است."))
+        try:
+            spec = await asyncio.to_thread(broadcast_discount.parse, db, discount)
+        except ValueError as exc:
+            raise HTTPException(400, tr(str(exc)))
+
     import bulk_sender
     user_ids = await asyncio.to_thread(db.get_all_user_ids)
     token, database = _bot_token(), db
+    code_text = None
+    if spec:
+        code, _ = await asyncio.to_thread(broadcast_discount.create, db, spec)
+        percent = f" {spec['percent']}٪" if spec.get("percent") else ""
+        code_text = f"🎁 کد تخفیف{percent}:\n{code}"
+        if spec.get("hours"):
+            code_text += f"\n⏳ اعتبار: {spec['hours']} ساعت"
 
-    async def send_one(uid):
+    async def send_main(uid):
         if media_bytes is None:
             return await tg_send(token, uid, text)
         if media_type == "photo":
             return await tg_send_photo(token, uid, media_bytes, filename=filename,
                                        caption=text, content_type=content_type)
         return await tg_send_voice(token, uid, media_bytes, filename=filename, caption=text)
+
+    async def send_one(uid):
+        result = await send_main(uid)
+        if code_text and result is not False:
+            try:
+                await bulk_sender.deliver(token, lambda: tg_send(token, uid, code_text))
+            except Exception:
+                logger.warning("broadcast discount code failed for user %s", uid)
+        return result
 
     async def job():
         success, failed = await bulk_sender.broadcast(token, user_ids, send_one, concurrency=8)
