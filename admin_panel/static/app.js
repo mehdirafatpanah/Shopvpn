@@ -22,6 +22,13 @@ const THEMES = [
     swatch: ['#0F1B33', '#4F63D8', '#F7F9FC'],
   },
   {
+    id: 'pocket',
+    name: 'ShopVPN Pocket',
+    desc: 'ویژه موبایل · داشبورد لمسی، فهرست کارتی و نوار پایین قابل تنظیم',
+    ready: true, supportsMode: true, defaultMode: 'dark',
+    swatch: ['#10243C','#087768','#7AF5DB'],
+  },
+  {
     id: 'bento',
     name: 'Bento Grid',
     desc: 'کارت‌های نامنظم چندسایز مثل ویجت‌های اپل',
@@ -573,6 +580,7 @@ function navGroupOf(tab) { return NAV.find(n => n.key === tab)?.group || null; }
 function renderNav() {
   const el = $('#nav-tunnel');
   if (!el) return;
+  renderPocketDock();
   const CYCLE = ['nav-c1', 'nav-c2', 'nav-c3', 'nav-c4'];
   const q = navNorm(NAV_QUERY);
   const activeGroup = navGroupOf(CURRENT_TAB);
@@ -1224,7 +1232,19 @@ $('#logout-btn').addEventListener('click', async () => {
 
 /* ============================================================== page === */
 function content() { return $('#content'); }
-function setContent(html) { content().innerHTML = html; }
+function setContent(html) {
+  const root=content(); root.innerHTML=html;
+  if (!['users','orders','topups','subscriptions','discounts'].includes(CURRENT_TAB)) return;
+  for(const table of root.querySelectorAll('.table-wrap > table')) {
+    const head=table.tHead?.rows[0];
+    if(!head || head.cells.length<4 || head.querySelector('input,button,select,[colspan]'))continue;
+    table.classList.add('pk-records');
+    for(const row of table.tBodies[0]?.rows || []) {
+      if(row.cells.length!==head.cells.length)continue;
+      Array.from(row.cells).forEach((cell,i)=>cell.dataset.caption=head.cells[i].textContent.trim());
+    }
+  }
+}
 
 /* حمایت از پروژه؛ پرداخت مبلغ دلخواه در Worker مرکزی NOWPayments */
 function renderDonate(box, d) {
@@ -1272,6 +1292,8 @@ async function initDonateFab() {
   fab.setAttribute('data-no-auto-translate', '');
   fab.textContent = d.labels.menu + (d.goal ? ` · ${d.percent}%` : '');
   fab.style.cssText = 'position:fixed;left:20px;bottom:148px;z-index:59;border:0;border-radius:99px;padding:11px 16px;font:inherit;font-weight:700;cursor:pointer;color:#fff;background:linear-gradient(135deg,#e11d48,#f97316);box-shadow:0 8px 24px rgba(225,29,72,.4)';
+  fab.title = fab.textContent;
+  fab.setAttribute('aria-label', fab.textContent);
   fab.addEventListener('click', async () => {
     document.getElementById('donate-overlay')?.remove();
     const box = document.createElement('div');
@@ -2348,7 +2370,9 @@ async function renderDashboard() {
   let sys = null;
   try { sys = await apiGet('/system/stats'); } catch (e) { /* psutil ممکن است نصب نباشد */ }
   const theme = loadTheme().theme;
-  if (theme === 'brutalist') await renderDashboardBrutalist(s, sys);
+  if (CURRENT_TAB !== 'dashboard') return;
+  if (theme === 'pocket') renderPocketHome(s, sys);
+  else if (theme === 'brutalist') await renderDashboardBrutalist(s, sys);
   else if (theme === 'cyberpunk') await renderDashboardCyberpunk(s, sys);
   else if (theme === 'streetops') await renderDashboardStreetOps(s, sys);
   else if (theme === 'android') await renderDashboardAndroid(s, sys);
@@ -2357,7 +2381,7 @@ async function renderDashboard() {
   const root = content();
   if (root) root.insertAdjacentHTML('afterbegin', dashRangeBarHtml(s));
   wireDashRangeBar();
-  appendDashboardCommandCenter(s, sys);
+  if (!root.querySelector('.pk-home')) appendDashboardCommandCenter(s, sys);
   appendExtraStatsPanel(s);
   await appendCronPanel();
 }
@@ -8252,6 +8276,7 @@ function renderBroadcastBento() {
         </select>
         <input class="input" id="bc-file" type="file" style="flex:1;min-width:220px" accept="image/*,audio/*">
       </div>
+      <input class="input" id="bc-discount" placeholder="کد تخفیف (اختیاری): «درصد ساعت تعداد» مثل 20 48 100، یا نام کد موجود" style="width:100%;margin-top:10px">
       <div style="display:flex;justify-content:space-between;align-items:center;margin-top:10px">
         <span class="mono" id="bc-count" style="font-size:12px;color:var(--text-muted)">۰ / ۴۰۰۰</span>
         <button class="bn-btn bn-btn-ok" id="bc-send" style="padding:10px 22px">ارسال به همه</button>
@@ -8273,6 +8298,7 @@ function renderBroadcastBento() {
     openModal('تایید ارسال همگانی', `
       <p style="font-size:13px;line-height:1.9">این پیام برای <strong>همه‌ی کاربران</strong> ربات ارسال می‌شود و قابل بازگشت نیست. مطمئنی؟</p>
       <div style="border-radius:14px;background:var(--surface-2);padding:10px 12px;font-size:13px;white-space:pre-wrap;max-height:160px;overflow-y:auto">${esc(text)}</div>
+      ${$('#bc-discount', content()).value.trim() ? `<p style="font-size:13px">🎁 کد تخفیف: ${esc($('#bc-discount', content()).value.trim())}</p>` : ''}
       <div class="modal-actions">
         <button class="btn btn-primary" id="bc-confirm">بله، ارسال کن</button>
       </div>
@@ -8287,11 +8313,13 @@ function renderBroadcastBento() {
             form.append('media_type', mediaType);
             form.append('file', file);
           }
+          form.append('discount', $('#bc-discount', content()).value.trim());
           const res = await apiMultipart('/broadcast', form);
           close();
           $('#bc-result', content()).innerHTML = `
             <div class="card">📤 پیام برای <strong>${fmt(res.total)}</strong> کاربر در صف ارسال قرار گرفت. نتیجه‌ی موفق و ناموفق بعد از پایان در لاگ عملیات ادمین ثبت می‌شود.</div>`;
           ta.value = '';
+          $('#bc-discount', content()).value = '';
           $('#bc-media-type', content()).value = '';
           $('#bc-file', content()).value = '';
           $('#bc-count', content()).textContent = '۰ / ۴۰۰۰';
@@ -8329,6 +8357,7 @@ async function renderBroadcast() {
         </select>
         <input class="input" id="bc-file" type="file" style="flex:1;min-width:220px" accept="image/*,audio/*">
       </div>
+      <input class="input" id="bc-discount" placeholder="کد تخفیف (اختیاری): «درصد ساعت تعداد» مثل 20 48 100، یا نام کد موجود" style="width:100%;margin-top:10px">
       <div style="display:flex;justify-content:space-between;align-items:center;margin-top:6px">
         <span class="card-sub" id="bc-count">۰ / ۴۰۰۰</span>
         <button class="btn btn-primary" id="bc-send">ارسال به همه</button>
@@ -8350,6 +8379,7 @@ async function renderBroadcast() {
     openModal('تایید ارسال همگانی', `
       <p style="font-size:13px;line-height:1.9">این پیام برای <strong>همه‌ی کاربران</strong> ربات ارسال می‌شود و قابل بازگشت نیست. مطمئنی؟</p>
       <div style="background:var(--panel-2);padding:10px 12px;border-radius:9px;font-size:13px;white-space:pre-wrap;max-height:160px;overflow-y:auto">${esc(text)}</div>
+      ${$('#bc-discount', content()).value.trim() ? `<p style="font-size:13px">🎁 کد تخفیف: ${esc($('#bc-discount', content()).value.trim())}</p>` : ''}
       <div class="modal-actions">
         <button class="btn btn-primary" id="bc-confirm">بله، ارسال کن</button>
       </div>
@@ -8364,11 +8394,13 @@ async function renderBroadcast() {
             form.append('media_type', mediaType);
             form.append('file', file);
           }
+          form.append('discount', $('#bc-discount', content()).value.trim());
           const res = await apiMultipart('/broadcast', form);
           close();
           $('#bc-result', content()).innerHTML = `
             <div class="card">📤 پیام برای <strong>${fmt(res.total)}</strong> کاربر در صف ارسال قرار گرفت. نتیجه‌ی موفق و ناموفق بعد از پایان در لاگ عملیات ادمین ثبت می‌شود.</div>`;
           ta.value = '';
+          $('#bc-discount', content()).value = '';
           $('#bc-media-type', content()).value = '';
           $('#bc-file', content()).value = '';
           $('#bc-count', content()).textContent = '۰ / ۴۰۰۰';
@@ -8399,6 +8431,7 @@ function renderBroadcastBrutalist() {
         </select>
         <input class="input" id="bc-file" type="file" style="flex:1;min-width:220px" accept="image/*,audio/*">
       </div>
+      <input class="input" id="bc-discount" placeholder="کد تخفیف (اختیاری): «درصد ساعت تعداد» مثل 20 48 100، یا نام کد موجود" style="width:100%;margin-top:10px">
       <div style="display:flex;justify-content:space-between;align-items:center;margin-top:10px">
         <span class="mono" id="bc-count" style="font-weight:800;font-size:12px">۰ / ۴۰۰۰</span>
         <button class="bru-stamp bru-stamp-ok" id="bc-send" style="--r:-3deg">ارسال به همه</button>
@@ -8420,6 +8453,7 @@ function renderBroadcastBrutalist() {
     openModal('تایید ارسال همگانی', `
       <p style="font-size:13px;line-height:1.9">این پیام برای <strong>همه‌ی کاربران</strong> ربات ارسال می‌شود و قابل بازگشت نیست. مطمئنی؟</p>
       <div style="border:2.5px solid #000;background:var(--surface-2);padding:10px 12px;font-size:13px;white-space:pre-wrap;max-height:160px;overflow-y:auto">${esc(text)}</div>
+      ${$('#bc-discount', content()).value.trim() ? `<p style="font-size:13px">🎁 کد تخفیف: ${esc($('#bc-discount', content()).value.trim())}</p>` : ''}
       <div class="modal-actions">
         <button class="btn btn-primary" id="bc-confirm">بله، ارسال کن</button>
       </div>
@@ -8434,11 +8468,13 @@ function renderBroadcastBrutalist() {
             form.append('media_type', mediaType);
             form.append('file', file);
           }
+          form.append('discount', $('#bc-discount', content()).value.trim());
           const res = await apiMultipart('/broadcast', form);
           close();
           $('#bc-result', content()).innerHTML = `
             <div class="card">📤 پیام برای <strong>${fmt(res.total)}</strong> کاربر در صف ارسال قرار گرفت. نتیجه‌ی موفق و ناموفق بعد از پایان در لاگ عملیات ادمین ثبت می‌شود.</div>`;
           ta.value = '';
+          $('#bc-discount', content()).value = '';
           $('#bc-media-type', content()).value = '';
           $('#bc-file', content()).value = '';
           $('#bc-count', content()).textContent = '۰ / ۴۰۰۰';
@@ -17329,6 +17365,8 @@ async function renderAccount() {
     const meta = THEMES.find(t => t.id === id);
     if (!meta.ready) { toast('این تم هنوز آماده نیست — به‌زودی اضافه می‌شود.'); return; }
     applyThemeChoice(id);
+    closeSidebar();
+    renderPocketDock();
     renderAccount();
   }));
   $('#acc-username-save').addEventListener('click', async () => {
@@ -17654,6 +17692,77 @@ function initAssistant() {
   assistantResetView();
 }
 
+// Pocket: use the same permissions, navigation state and API data as desktop.
+
+const pocketItem = key => NAV.find(n => n.key === key && canSee(n.role));
+function pocketPins() {
+  let pins = [];
+  try { pins = JSON.parse(localStorage.getItem('sv-pocket-tabs') || '[]'); } catch {}
+  return [...new Set([...(Array.isArray(pins) ? pins : []),'orders','users','tickets','catalog','settings',...NAV.map(n=>n.key)])]
+    .filter(k=>k!=='dashboard' && pocketItem(k)).slice(0,3);
+}
+function pocketGo(key,sub) {
+  if (!pocketItem(key)) return;
+  closeSidebar(); goTo(key,sub); window.scrollTo(0,0);
+  content().scrollTop=0;
+}
+function renderPocketDock() {
+  let dock = $('#pk-dock');
+  if (!ME || loadTheme().theme !== 'pocket') { dock?.remove(); return; }
+  if (!dock) {
+    dock=document.createElement('nav'); dock.id='pk-dock'; dock.setAttribute('aria-label','دسترسی سریع');
+    $('#app').append(dock);
+    dock.onclick=e=>{
+      const b=e.target.closest('button'); if(!b) return;
+      if(b.dataset.key) pocketGo(b.dataset.key); else pocketMenu();
+    };
+  }
+  const tabs=['dashboard',...pocketPins()].map(pocketItem).filter(Boolean);
+  dock.innerHTML=tabs.map(n=>`<button data-key="${n.key}" aria-current="${CURRENT_TAB===n.key?'page':'false'}">${svg(n.icon)}<span>${esc(n.label)}</span>${NOTIF_COUNTS[n.key]?`<b>${fmt(Math.min(99,NOTIF_COUNTS[n.key]))}</b>`:''}</button>`).join('')+
+    `<button aria-haspopup="dialog"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="10" cy="10" r="7"/><path d="M15 15l6 6"/></svg><span>همه</span></button>`;
+}
+function pocketMenu() {
+  const sheet=document.createElement('dialog'); sheet.id='pk-menu'; sheet.setAttribute('aria-label','همه بخش‌ها');
+  sheet.innerHTML=`<header><strong>همه بخش‌ها</strong><button aria-label="بستن">×</button></header><input class="input" type="search" placeholder="جستجو در بخش‌ها و زیرمنوها" aria-label="جستجوی بخش"><p>با لمس ستاره، بخش را به ابتدای نوار پایین بیاورید.</p><section></section>`;
+  document.body.append(sheet);
+  const search=$('input',sheet), list=$('section',sheet);
+  function draw(){
+    const pins=pocketPins(), q=navNorm(search.value);
+    list.innerHTML=NAV_GROUPS.map(g=>{
+      const rows=g.items.filter(n=>canSee(n.role)).map(n=>{
+        const hit=navNorm(g.label+' '+n.label).includes(q);
+        const subs=(n.subs||[]).filter(([,label])=>q && navNorm(label).includes(q));
+        if(!hit&&!subs.length)return '';
+        return `<div><button data-key="${n.key}">${svg(n.icon)}${esc(n.label)}</button>${n.key==='dashboard'?'':`<button aria-label="سنجاق ${esc(n.label)}" aria-pressed="${pins.includes(n.key)}" data-pin="${n.key}">★</button>`}</div>`+subs.map(([id,label])=>`<button data-key="${n.key}" data-sub="${esc(id)}">↳ ${esc(label)}</button>`).join('');
+      }).join('');
+      return rows?`<h4>${esc(g.label)}</h4>${rows}`:'';
+    }).join('')||'موردی پیدا نشد';
+  }
+  search.oninput=draw; draw();
+  sheet.onclick=e=>{
+    const b=e.target.closest('button'); if(!b)return;
+    const {pin,key,sub}=b.dataset;
+    if(pin){
+      const next=[pin,...pocketPins().filter(k=>k!==pin)].slice(0,3);
+      try{localStorage.setItem('sv-pocket-tabs',JSON.stringify(next));}catch{return;}
+      draw(); renderPocketDock(); return;
+    }
+    sheet.close(); if(key)pocketGo(key,sub);
+  };
+  sheet.onclose=()=>sheet.remove(); sheet.showModal();
+}
+function renderPocketHome(s,sys){
+  const trend=s.daily_series?.length?sparklinePath(s.daily_series.map(d=>d.revenue),310,76):null;
+  const metrics=[['orders','در انتظار تأیید',s.pending],['tickets','تیکت باز',s.open_tickets],['users','کل کاربران',s.total_users],['catalog','کمبود موجودی',s.low_stock_products?.length]];
+  const rows=(items,field)=>items?.slice(0,5).map(d=>`<div><span>${esc(d.name)}</span><b>${fmt(d[field])}</b></div>`).join('')||'داده‌ای نیست';
+  setContent(`<section class="pk-home"><article><div>درآمد بازه · تومان <b dir="ltr">${s.revenue_change_pct==null?'':Number(s.revenue_change_pct)+'%'}</b></div>
+    <strong>${fmt(s.revenue)}</strong>${trend?`<svg dir="ltr" viewBox="0 0 310 76" role="img" aria-label="روند درآمد"><path d="${trend.area}" fill="#62ffe820"/><path d="${trend.line}" fill="none" stroke="#7af5db" stroke-width="3"/><circle cx="${trend.last[0]}" cy="${trend.last[1]}" r="4" fill="#fff"/></svg>`:''}
+    <div><span>${fmt(s.approved)} سفارش تأییدشده</span><span>${fmt(s.active_configs)} سرویس فعال</span></div></article>
+    <section>${metrics.map(([key,title,value])=>`<button data-key="${key}" ${pocketItem(key)?'':'disabled'}>${svg(pocketItem(key)?.icon)}<b>${fmt(value??0)}</b><span>${title}</span></button>`).join('')}</section>
+    <details open><summary>عملکرد فروش</summary><div><span>نرخ تبدیل</span><b>${fmt(s.conversion_rate)}٪</b></div><h4>محصولات برتر · سفارش</h4>${rows(s.top_products,'orders')}<h4>درآمد دسته‌بندی‌ها · تومان</h4>${rows(s.category_breakdown,'revenue')}</details>
+    ${sys?`<details><summary>مصرف منابع سرور</summary>${['cpu','ram','disk'].map(k=>`<div>${k.toUpperCase()} <meter min="0" max="100" high="85" optimum="10" value="${Number(sys[k]?.percent)}"></meter>${fmt(sys[k]?.percent)}٪</div>`).join('')}</details>`:''}</section>`);
+  $$('.pk-home button').forEach(b=>b.onclick=()=>pocketGo(b.dataset.key));
+}
 boot();
 /*‍​‌‌​​​‌‌​‌‌​​‌​‌​‌‌​‌‌​​​‌‌​​‌​‌​‌‌​‌‌‌​​‌‌​‌‌‌‌​‌‌‌​​‌​‍*/
 // 		   		 		  	 	 		 		   		  	 	 		 			  		 				 			  	 
