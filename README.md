@@ -58,7 +58,7 @@ The project is designed for real-world operation, with wallets, referrals, disco
 ### 📢 Official Links
 
 - 📢 **Project:** [@celenorbot](https://t.me/celenorbot)
-- 👤 **Author:** [@celenor](https://t.me/celenor)
+- 👤 **Author:** [@celenor_bot](https://t.me/celenor_bot)
 - 💎 **Donations:** NOWPayments only via the admin donation page.
 
 ### ⚡ Quick Summary
@@ -1188,13 +1188,13 @@ This project is released under the **ShopVPN Source-Available Network Copyleft L
 
 **Source offer (§6):** every install answers `/source` in the bot and serves a "Source code & License" link in the mini app and web store (`/source`). If you run a **modified** version, set `SHOPVPN_SOURCE_URL=https://github.com/you/your-fork` in `.env` so users get the source of *your* version; unmodified installs can leave it empty (it points to the official repository).
 
-Anything marked ❌ needs a separate written commercial license: Telegram [@celenor](https://t.me/celenor). Copies obtained earlier under MIT or PolyForm Noncommercial stay under those terms for those copies (§16).
+Anything marked ❌ needs a separate written commercial license: Telegram [@celenor_bot](https://t.me/celenor_bot). Copies obtained earlier under MIT or PolyForm Noncommercial stay under those terms for those copies (§16).
 
 ### 👤 Author
 
 Created by **Mehdi Rafatpanah**
 
-- Telegram: [@celenor](https://t.me/celenor)
+- Telegram: [@celenor_bot](https://t.me/celenor_bot)
 - GitHub: [@mehdirafatpanah](https://github.com/mehdirafatpanah)
 
 </details>

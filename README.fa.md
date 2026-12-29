@@ -57,7 +57,7 @@
 ### 📢 لینک‌های رسمی و حمایت از پروژه
 
 - 📢 **کانال پروژه:** [@celenorbot](https://t.me/celenorbot)
-- 👤 **سازنده:** [@celenor](https://t.me/celenor)
+- 👤 **سازنده:** [@celenor_bot](https://t.me/celenor_bot)
 - 💎 **حمایت از پروژه:** فقط از طریق NOWPayments در بخش حمایت پنل.
 
 ---
@@ -1201,12 +1201,12 @@ ShopVPN حالا تحت **ShopVPN Source-Available Network Copyleft License 1.1*
 
 **پیشنهاد سورس (بند ۶):** هر نصب به دستور `/source` در ربات پاسخ می‌دهد و در مینی‌اپ و فروشگاه وب لینک «Source code & License» (`/source`) دارد. اگر نسخه‌ی **تغییرداده‌شده** اجرا می‌کنید، `SHOPVPN_SOURCE_URL=https://github.com/you/your-fork` را در `.env` بگذارید؛ نصب‌های بدون تغییر می‌توانند آن را خالی بگذارند (به مخزن رسمی اشاره می‌کند).
 
-هر مورد ❌ به لایسنس تجاری کتبی جداگانه نیاز دارد: تلگرام [@celenor](https://t.me/celenor). نسخه‌هایی که قبلاً با MIT یا PolyForm Noncommercial گرفته شده‌اند، برای همان نسخه‌ها تحت همان شرایط می‌مانند (بند ۱۶).
+هر مورد ❌ به لایسنس تجاری کتبی جداگانه نیاز دارد: تلگرام [@celenor_bot](https://t.me/celenor_bot). نسخه‌هایی که قبلاً با MIT یا PolyForm Noncommercial گرفته شده‌اند، برای همان نسخه‌ها تحت همان شرایط می‌مانند (بند ۱۶).
 
 ## 👤 سازنده
 
 ساخته‌شده توسط **مهدی رفعت‌پناه**
-آی دی تلگرام: @celenor
+آی دی تلگرام: @celenor_bot
 [![GitHub](https://img.shields.io/badge/GitHub-mehdirafatpanah-181717?style=for-the-badge&logo=github)](https://github.com/mehdirafatpanah)
 
 <div align="center">

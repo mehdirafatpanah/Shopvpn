@@ -58,7 +58,7 @@
 ### 📢 Официальные ссылки
 
 - 📢 **Проект:** [@celenorbot](https://t.me/celenorbot)
-- 👤 **Автор:** [@celenor](https://t.me/celenor)
+- 👤 **Автор:** [@celenor_bot](https://t.me/celenor_bot)
 - 💎 Поддержка: только через NOWPayments в панели управления.
 
 ### ⚡ Краткое описание
@@ -1152,13 +1152,13 @@ ShopVPN теперь распространяется под **ShopVPN Source-Av
 
 **Предложение исходного кода (§6):** каждая установка отвечает на `/source` в боте и показывает ссылку «Source code & License» в мини-приложении и веб-магазине (`/source`). Если вы запускаете **изменённую** версию, укажите в `.env` `SHOPVPN_SOURCE_URL=https://github.com/you/your-fork`; неизменённые установки могут оставить пустым (будет ссылка на официальный репозиторий).
 
-Всё, что отмечено ❌, требует отдельной письменной коммерческой лицензии: Telegram [@celenor](https://t.me/celenor). Копии, полученные ранее под MIT или PolyForm Noncommercial, остаются под теми условиями только для этих копий (§16).
+Всё, что отмечено ❌, требует отдельной письменной коммерческой лицензии: Telegram [@celenor_bot](https://t.me/celenor_bot). Копии, полученные ранее под MIT или PolyForm Noncommercial, остаются под теми условиями только для этих копий (§16).
 
 ### 👤 Автор
 
 Создано **Mehdi Rafatpanah**
 
-- Telegram: [@celenor](https://t.me/celenor)
+- Telegram: [@celenor_bot](https://t.me/celenor_bot)
 - GitHub: [@mehdirafatpanah](https://github.com/mehdirafatpanah)
 
 </details>

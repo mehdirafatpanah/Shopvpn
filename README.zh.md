@@ -58,7 +58,7 @@
 ### 📢 官方链接
 
 - 📢 **项目：** [@celenorbot](https://t.me/celenorbot)
-- 👤 **作者：** [@celenor](https://t.me/celenor)
+- 👤 **作者：** [@celenor_bot](https://t.me/celenor_bot)
 - 💎 捐赠：仅通过管理面板的 NOWPayments 页面。
 
 ### ⚡ 快速概览
@@ -1152,13 +1152,13 @@ ShopVPN 现采用 **ShopVPN Source-Available Network Copyleft License 1.1**（�
 
 **源代码提供（第 6 条）：** 每个安装都会响应机器人中的 `/source`，并在小程序和网页商店中提供“Source code & License”链接（`/source`）。如果您运行的是**修改版**，请在 `.env` 中设置 `SHOPVPN_SOURCE_URL=https://github.com/you/your-fork`；未修改的安装可留空（指向官方仓库）。
 
-标有 ❌ 的事项需要单独的书面商业许可证：Telegram [@celenor](https://t.me/celenor)。此前在 MIT 或 PolyForm Noncommercial 下获得的副本，仅对这些副本继续适用原条款（第 16 条）。
+标有 ❌ 的事项需要单独的书面商业许可证：Telegram [@celenor_bot](https://t.me/celenor_bot)。此前在 MIT 或 PolyForm Noncommercial 下获得的副本，仅对这些副本继续适用原条款（第 16 条）。
 
 ### 👤 作者
 
 由 **Mehdi Rafatpanah** 创建
 
-- Telegram：[@celenor](https://t.me/celenor)
+- Telegram：[@celenor_bot](https://t.me/celenor_bot)
 - GitHub：[@mehdirafatpanah](https://github.com/mehdirafatpanah)
 
 </details>
